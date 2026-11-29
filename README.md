@@ -29,3 +29,9 @@ ctest --test-dir build --output-on-failure
 ```
 Frame and quaternion conventions are in [docs/conventions.md](docs/conventions.md).
 On Windows, install MATLAB (Control System Toolbox and Simulink) and the Foxglove desktop app, then run `matlab/hello_day0.m`.
+
+## Running the sim
+```bash
+build/sim/qsim_run hover|spinup|wind log.csv 5
+python3 scripts/plot_log.py log.csv log.png
+```

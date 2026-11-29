@@ -2,6 +2,7 @@
 // Quaternion helpers. Convention: Hamilton product, q = [w, x, y, z],
 // q_wb rotates body-frame vectors into the world frame: v_w = q * v_b.
 #include <Eigen/Geometry>
+#include <algorithm>
 #include <cmath>
 
 namespace qsim::quat {
@@ -37,6 +38,14 @@ inline Quat derivative(const Quat& q, const Vec3& omega_b) {
 // Smallest rotation angle [rad] between two attitudes.
 inline double angle_between(const Quat& a, const Quat& b) {
   return log(a.conjugate() * b).norm();
+}
+
+// ZYX Euler angles [roll, pitch, yaw] in rad, for logging/plotting only.
+inline Vec3 to_euler_zyx(const Quat& q) {
+  const double w = q.w(), x = q.x(), y = q.y(), z = q.z();
+  const double sp = std::clamp(2.0 * (w * y - z * x), -1.0, 1.0);
+  return Vec3(std::atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y)), std::asin(sp),
+              std::atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)));
 }
 
 }  // namespace qsim::quat
