@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.20)
+project(quadrotor LANGUAGES CXX)
+
+option(QR_WERROR "Treat warnings as errors" OFF)
+option(QR_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# Warning flags applied to our own targets only (not third-party headers).
+add_library(qr_warnings INTERFACE)
+target_compile_options(qr_warnings INTERFACE -Wall -Wextra -Wpedantic -Wshadow $<$<BOOL:${QR_WERROR}>:-Werror>)
+
+if(QR_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+enable_testing()
+add_subdirectory(sim)

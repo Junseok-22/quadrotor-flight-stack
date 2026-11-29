@@ -1,5 +1,7 @@
 # Quadrotor Flight Stack
 
+[![ci](https://github.com/Junseok-22/quadrotor-flight-stack/actions/workflows/ci.yml/badge.svg)](https://github.com/Junseok-22/quadrotor-flight-stack/actions/workflows/ci.yml)
+
 Simulator, controllers, EKF, and STM32F4 firmware (Renode HIL), with a ROS 2 ground station.
 
 | Dir | Contents |
@@ -18,4 +20,12 @@ Simulator, controllers, EKF, and STM32F4 firmware (Renode HIL), with a ROS 2 gro
 bash scripts/setup_wsl.sh   # one-time, needs sudo
 bash scripts/check_env.sh   # builds and runs a hello-world in each toolchain
 ```
+
+## Build and test
+```bash
+cmake -S . -B build -G Ninja
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+Frame and quaternion conventions are in [docs/conventions.md](docs/conventions.md).
 On Windows, install MATLAB (Control System Toolbox and Simulink) and the Foxglove desktop app, then run `matlab/hello_day0.m`.

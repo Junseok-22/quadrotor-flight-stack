@@ -10,9 +10,9 @@ bad()  { echo "  [FAIL] $1"; FAIL=$((FAIL+1)); }
 step() { echo; echo "== $1"; }
 
 step "Host C++ (CMake + Eigen + GTest)"
-if cmake -S "$ROOT/sim" -B "$BUILD/sim" -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null &&
-   cmake --build "$BUILD/sim" >/dev/null && "$BUILD/sim/hello_sim" &&
-   ctest --test-dir "$BUILD/sim" --output-on-failure >/dev/null; then ok "sim hello + gtest"; else bad "sim hello + gtest"; fi
+if cmake -S "$ROOT" -B "$BUILD/host" -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null &&
+   cmake --build "$BUILD/host" >/dev/null &&
+   ctest --test-dir "$BUILD/host" --output-on-failure >/dev/null; then ok "host build + gtest"; else bad "host build + gtest"; fi
 
 step "ARM cross toolchain (arm-none-eabi-gcc)"
 if cmake -S "$ROOT/firmware/hello" -B "$BUILD/fw" -G Ninja \
