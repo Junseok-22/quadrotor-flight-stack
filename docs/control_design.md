@@ -73,3 +73,37 @@ The full numbers are in [control/margins.md](control/margins.md).
 
 ## Keeping model and gains in sync
 The generated header records the vehicle parameters the gains were designed for. [sim/test/test_design_params.cpp](../sim/test/test_design_params.cpp) fails in CI if the C++ sim's parameters drift from them. If you change the vehicle, rerun the design.
+
+## C implementation
+[control/](../control/) holds the flight controller as a plain C11 library. It's the same source in the sim and on the STM32F4.
+- **[qr_ctrl.h](../control/include/qr_ctrl.h) / [qr_ctrl.c](../control/src/qr_ctrl.c)** contain:
+  - a gyro low-pass filter
+  - the rate PID
+  - the quaternion attitude P controller
+  - the X-quad mixer
+- **No heap, no stdio, single precision only, fixed step.** The caller owns all state in a `qr_ctrl_t` struct.
+- **Discretization matches the MATLAB check.** The gyro low-pass, the trapezoidal integrator, and the filtered derivative all use Tustin.
+- **Anti-windup:** the integrator is clamped, and it holds whenever integrating would push a saturated output further into saturation.
+- **Attitude error:** `q_e = conj(q) ⊗ q_sp`, and the rate setpoint is `Kp ⊙ 2·sign(q_e.w)·q_e.xyz`. For small errors this is the body-frame rotation vector, which is what the linear design assumed. Rates are limited to 220°/s for roll/pitch and 86°/s for yaw.
+- **Mixer:** it uses the closed-form inverse of the allocation matrix. Its rows are orthogonal, so no matrix inverse is needed at runtime. If a rotor would go out of range, yaw is scaled back first, since it has the least authority. Anything still out of range is clipped.
+
+The CI `firmware` job cross-compiles the library for the Cortex-M4F with `-Wdouble-promotion -Wfloat-conversion -Werror`. [scripts/check_embedded.sh](../scripts/check_embedded.sh) then fails the build if the library references the heap, stdio, or any double-precision routine (`__aeabi_d*` soft-float or double libm). Current size: **3.6 KB of code, 0 B data/bss**.
+
+## Validation in the nonlinear sim
+`qsim::ClosedLoop` runs the C controller against the 17-state nonlinear sim with the sensor models. The timing mirrors what the design assumed:
+- **Rate loop:** a rotor command takes effect one tick after its gyro sample.
+- **Attitude loop:** a rate setpoint takes effect one attitude period after its attitude sample.
+
+Attitude comes from ground truth until the EKF exists.
+
+| Scenario | Result |
+|---|---|
+| 10° roll step vs MATLAB reference | **0.061° RMS error**, 0.21° max; peak torque within 10% |
+| 10° roll step, full sensor noise | visually identical (plot below) |
+| Hover with noisy gyro + bias, 5 s | roll/pitch within 0.08° |
+| 45° roll step | rate-limited at 220°/s, no overshoot, settles to 45.00° |
+| 10° yaw step | settles to within 0.04°, no roll/pitch coupling |
+
+Every row except the noisy roll step is a test in [sim/test/test_closed_loop.cpp](../sim/test/test_closed_loop.cpp). The thresholds are: RMS < 0.1°, max < 0.3°, hover < 0.5°, 45° overshoot < 10%, and yaw within 0.5° by 3 s.
+
+![step comparison](plots/step_compare.png)

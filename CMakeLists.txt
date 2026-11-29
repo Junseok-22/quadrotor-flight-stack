@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(quadrotor LANGUAGES CXX)
+project(quadrotor LANGUAGES C CXX)
 
 option(QR_WERROR "Treat warnings as errors" OFF)
 option(QR_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
@@ -27,4 +27,5 @@ if(QR_SANITIZE)
 endif()
 
 enable_testing()
+add_subdirectory(control)
 add_subdirectory(sim)

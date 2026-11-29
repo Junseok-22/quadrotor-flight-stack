@@ -40,3 +40,7 @@ python3 scripts/plot_sensors.py logs/ sensors.png
 ```
 
 ![sensors](docs/plots/sensors.png)
+
+The C flight controller ([control/](control/)) flying the nonlinear sim, compared with the MATLAB design:
+
+![closed loop](docs/plots/step_compare.png)

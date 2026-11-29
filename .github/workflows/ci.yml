@@ -39,3 +39,24 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  firmware:
+    name: firmware (cortex-m4)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+      - name: Cross-compile
+        run: |
+          cmake -S firmware -B build/fw -G Ninja -DQR_WERROR=ON \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/firmware/cmake/arm-none-eabi.cmake
+          cmake --build build/fw
+          arm-none-eabi-size build/fw/hello/hello_fw.elf
+
+      - name: Control library is heap-free and single precision
+        run: scripts/check_embedded.sh build/fw/control/libqr_ctrl.a
