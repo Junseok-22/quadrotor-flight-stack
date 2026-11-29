@@ -57,6 +57,11 @@ Wrench Quadrotor::wrench(const State& s, const Vec4& rotor_speed, const Environm
   return u;
 }
 
+Vec3 Quadrotor::specific_force(const QuadState& s, const Environment& env) const {
+  const Wrench u = wrench(s.body, s.rotor_speed, env);
+  return (u.force_body + s.body.q.normalized().conjugate() * u.force_world) / params_.body.mass;
+}
+
 QuadState::Vector Quadrotor::derivative(const QuadState::Vector& x, const Vec4& rotor_speed_cmd,
                                         const Environment& env) const {
   const QuadState s = QuadState::unpack(x);

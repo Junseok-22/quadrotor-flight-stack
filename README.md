@@ -34,4 +34,9 @@ On Windows, install MATLAB (Control System Toolbox and Simulink) and the Foxglov
 ```bash
 build/sim/qsim_run hover|spinup|wind log.csv 5
 python3 scripts/plot_log.py log.csv log.png
+
+build/sim/qsim_sensors logs/ 8          # open-loop maneuver with all sensors
+python3 scripts/plot_sensors.py logs/ sensors.png
 ```
+
+![sensors](docs/plots/sensors.png)

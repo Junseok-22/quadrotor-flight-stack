@@ -61,3 +61,21 @@ Default parameters (a 1 kg, 340 mm quad):
 | τ_m | 30 ms |
 | ω_max | 1100 rad/s (thrust-to-weight 3.4) |
 | hover ω | 600.45 rad/s |
+
+## Sensors
+Everything runs off one 1 kHz sim tick. Each sensor runs at an integer divisor of that rate and has its own seeded random stream, so runs are reproducible.
+
+| Sensor | Rate | Measures | Error model |
+|---|---|---|---|
+| Gyro | 1 kHz | ω_b | white 1.87e-4 rad/s/√Hz · bias RW 3.88e-5 rad/s²/√Hz · turn-on bias 0.005 rad/s · ±2000 °/s clip |
+| Accel | 1 kHz | specific force `Rᵀ(a + g e_z)` | white 1.86e-3 m/s²/√Hz · bias RW 6e-3 m/s³/√Hz · turn-on bias 0.05 m/s² · ±16 g clip |
+| Baro | 50 Hz | ISA pressure → altitude | white 0.1 m · Gauss-Markov drift σ 0.3 m, τ 100 s |
+| Mag | 100 Hz | `Rᵀ B_w` + hard iron | white 0.4 µT, `B_w = [0, 22, −42]` µT ENU |
+| GPS | 10 Hz | ENU position and velocity | 100 ms latency · position: white (0.2, 0.2, 0.4) m + Gauss-Markov (0.8, 0.8, 1.5) m, τ 60 s · velocity white (0.05, 0.05, 0.1) m/s |
+
+How each error turns into per-sample noise:
+- **White noise:** a noise density becomes a per-sample standard deviation `σ = density / √dt`.
+- **Bias random walk:** `b ← b + rw·√dt·N(0,1)`.
+- **Gauss-Markov:** `e ← a·e + σ√(1−a²)·N(0,1)`, with `a = e^(−dt/τ)`.
+
+GPS positions are in the local ENU frame, not latitude/longitude.

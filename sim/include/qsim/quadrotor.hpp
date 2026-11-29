@@ -73,6 +73,9 @@ class Quadrotor {
   // Total force/torque on the airframe from rotors, drag and disturbances.
   Wrench wrench(const State& s, const Vec4& rotor_speed, const Environment& env) const;
 
+  // What an ideal accelerometer reads: non-gravitational acceleration in body frame.
+  Vec3 specific_force(const QuadState& s, const Environment& env) const;
+
   // [thrust, tau_x, tau_y, tau_z] = allocation() * [f0, f1, f2, f3] (per-rotor thrust).
   const Mat4& allocation() const { return allocation_; }
 
