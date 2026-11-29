@@ -20,13 +20,14 @@ void qr_geom_config_default(qr_geom_config_t *cfg) {
   cfg->inertia[0] = QR_DESIGN_JXX;
   cfg->inertia[1] = QR_DESIGN_JYY;
   cfg->inertia[2] = QR_DESIGN_JZZ;
-  /* Cascaded law: a = a_ref + Kv (v_ref + Kp e - v) + Ki int(v_ref + Kp e - v).
-     Matching it term by term: kx = m Kv Kp, kv = m Kv, ki = m Ki, kpi = Kp. */
+  /* Cascaded law: a = a_ref + Kv (v_sp - v) + Ki int(v_sp - v), v_sp = v_ref + Kp e.
+     Matching it term by term: kx = m Kv Kp, kv = m Kv, ki = m Ki, same v_sp limits. */
+  cfg->vel_max_xy = pc.vel_max_xy;
+  cfg->vel_max_z = pc.vel_max_z;
   for (int i = 0; i < 3; ++i) {
     cfg->kx[i] = pc.mass * pc.kp_vel[i] * pc.kp_pos[i];
     cfg->kv[i] = pc.mass * pc.kp_vel[i];
     cfg->ki[i] = pc.mass * pc.ki_vel[i];
-    cfg->kpi[i] = pc.kp_pos[i];
     cfg->int_limit[i] = pc.mass * pc.int_limit[i];
     cfg->kR[i] = kr[i];
     cfg->kW[i] = kw[i];
@@ -53,12 +54,12 @@ void qr_geom_init(qr_geom_t *c, const qr_geom_config_t *cfg) {
 
 void qr_geom_position_step(qr_geom_t *c, const qr_ref_t *ref, const float p[3], const float v[3]) {
   const qr_geom_config_t *k = &c->cfg;
-  float ex[3], ev[3], ei[3];
-  for (int i = 0; i < 3; ++i) {
-    ex[i] = p[i] - ref->p[i];
-    ev[i] = v[i] - ref->v[i];
-    ei[i] = -ev[i] - k->kpi[i] * ex[i];
-  }
+  /* -kx ex - kv ev = kv (v_d - v) with v_d = v_ref - (kx / kv) ex; limiting v_d is the
+     position-error saturation that keeps large waypoint hops at a sane speed. */
+  float v_d[3], ei[3];
+  for (int i = 0; i < 3; ++i) v_d[i] = ref->v[i] - k->kx[i] / k->kv[i] * (p[i] - ref->p[i]);
+  qr_vel_limit(v_d, k->vel_max_xy, k->vel_max_z);
+  for (int i = 0; i < 3; ++i) ei[i] = v_d[i] - v[i];
   if (!c->primed) {
     memcpy(c->ei_prev, ei, sizeof(ei));
     c->primed = true;
@@ -72,7 +73,7 @@ void qr_geom_position_step(qr_geom_t *c, const qr_ref_t *ref, const float p[3], 
   memcpy(c->ei_prev, ei, sizeof(ei));
 
   for (int i = 0; i < 3; ++i) {
-    c->force_sp[i] = -k->kx[i] * ex[i] - k->kv[i] * ev[i] + c->integ[i] + k->mass * ref->a[i];
+    c->force_sp[i] = k->kv[i] * ei[i] + c->integ[i] + k->mass * ref->a[i];
   }
   c->force_sp[2] += k->mass * k->gravity;
   c->force_limited = qr_force_limit(c->force_sp, k->tilt_max, k->thrust_min, k->thrust_max);

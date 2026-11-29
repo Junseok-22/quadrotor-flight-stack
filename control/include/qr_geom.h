@@ -4,17 +4,20 @@
  * to ENU / FLU (thrust along +body z, gravity -z). C11, no heap, single precision.
  *
  * Position step (slow rate):
- *   F   = -kx ex - kv ev + ki int(-ev - kpi ex) + m g e3 + m a_ref   (tilt / thrust limited)
+ *   F   = -kx ex - kv ev + ki int(-ev - (kx/kv) ex) + m g e3 + m a_ref (tilt / thrust limited)
+ *       = kv (v_d - v) + ki int(v_d - v) + m g e3 + m a_ref,  v_d = v_ref - (kx/kv) ex
+ *   v_d is limited to vel_max_xy / vel_max_z (position-error saturation), so a large
+ *   position error does not build up an unbounded speed.
  *   R_d = [b1_d, b2_d, b3_d], b3_d = F/|F|, heading from yaw_ref
  * Attitude step (fast rate, every gyro sample):
  *   e_R = 1/2 vee(R_d^T R - R^T R_d),   e_W = W - R^T R_d W_d
  *   M   = -kR e_R - kW e_W + W x J W - J (W^ R^T R_d W_d - R^T R_d W_d_dot)
  *   f   = F . R e3
  * Torque and thrust go through the same mixer as the cascaded controller.
- * The integral acts on -ev - kpi ex, which is the cascaded loop's velocity-setpoint error
- * (v_ref + Kp (p_ref - p) - v). With the default gains the translational law is then
- * identical to the cascaded controller's for any initial condition, so a comparison
- * isolates the attitude layer (see qr_geom_config_default). */
+ * v_d - v is the cascaded loop's velocity-setpoint error (v_ref + Kp (p_ref - p) - v).
+ * With the default gains and limits the translational law is then identical to the
+ * cascaded controller's for any state, saturated or not, so a comparison isolates the
+ * attitude layer (see qr_geom_config_default). */
 #include <stdbool.h>
 
 #include "qr_ctrl.h"
@@ -28,8 +31,9 @@ typedef struct {
   float dt_pos, dt_att;           /* [s] */
   float mass, gravity, inertia[3];
   float kx[3], kv[3];             /* [N/m], [N/(m/s)] */
-  float ki[3], kpi[3];            /* integral [N/m], its position weight [1/s] */
+  float ki[3];                    /* integral of the velocity error [N/m] */
   float int_limit[3];             /* [N] */
+  float vel_max_xy, vel_max_z;    /* limits on v_d [m/s] */
   float kR[3], kW[3];             /* [N m/rad], [N m/(rad/s)] */
   float tilt_max, thrust_min, thrust_max;
   float gyro_lpf_hz;

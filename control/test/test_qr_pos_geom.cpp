@@ -167,6 +167,36 @@ TEST_F(Geom, ForceMatchesCascadedForAnyState) {
   }
 }
 
+TEST_F(Geom, ForceMatchesCascadedWhenSaturated) {
+  // 20 m / 8 m off: velocity setpoint and force limits are active in both controllers.
+  qr_pos_config_t pc;
+  qr_pos_config_default(&pc);
+  qr_pos_t pos;
+  qr_pos_init(&pos, &pc);
+  qr_ref_t r{};
+  r.p[0] = 20.0f;
+  r.p[2] = -8.0f;
+  for (int k = 0; k < 50; ++k) {
+    const float p[3] = {0.1f * k, 0.0f, -0.05f * k}, v[3] = {0.3f * k, 0.0f, -0.1f * k};
+    float F[3], q[4];
+    qr_pos_update(&pos, &r, p, v, F, q);
+    qr_geom_position_step(&c, &r, p, v);
+    for (int i = 0; i < 3; ++i) ASSERT_NEAR(c.force_sp[i], F[i], 1e-4f) << "step " << k << " axis " << i;
+  }
+  EXPECT_TRUE(pos.saturated);
+}
+
+TEST(VelLimit, ScalesWholeVectorToKeepDirection) {
+  float v[3] = {8.0f, 6.0f, -6.0f};  // |xy| = 10 > 6, |z| = 6 > 3: z binds (scale 0.5)
+  EXPECT_TRUE(qr_vel_limit(v, 6.0f, 3.0f));
+  EXPECT_FLOAT_EQ(v[0], 4.0f);
+  EXPECT_FLOAT_EQ(v[1], 3.0f);
+  EXPECT_FLOAT_EQ(v[2], -3.0f);
+  float u[3] = {3.0f, 0.0f, 1.0f};
+  EXPECT_FALSE(qr_vel_limit(u, 6.0f, 3.0f));
+  EXPECT_FLOAT_EQ(u[0], 3.0f);
+}
+
 TEST_F(Geom, ZeroErrorGivesZeroTorqueAndWeight) {
   const qr_ref_t r = hover_ref();
   const float p[3] = {0, 0, 0}, v[3] = {0, 0, 0}, q[4] = {1, 0, 0, 0}, w[3] = {0, 0, 0};

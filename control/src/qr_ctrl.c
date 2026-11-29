@@ -95,13 +95,39 @@ bool qr_mixer_update(const qr_mixer_t *m, float thrust, const float torque[3],
                      float rotor_cmd[4]) {
   /* The allocation matrix has orthogonal rows, so its inverse is A^T / row-norms^2:
      f_i = T/4 + sy_i tx/(4a) - sx_i ty/(4a) - spin_i tz/(4 km/kf). */
-  float f_rp[4], f_y[4];
+  float d_rp[4], f_y[4];
+  float lo = 0.0f, hi = 0.0f;
   for (int i = 0; i < 4; ++i) {
-    f_rp[i] = 0.25f * thrust + (kSy[i] * torque[0] - kSx[i] * torque[1]) / (4.0f * m->a);
+    d_rp[i] = (kSy[i] * torque[0] - kSx[i] * torque[1]) / (4.0f * m->a);
     f_y[i] = -kSpin[i] * torque[2] / (4.0f * m->km_over_kf);
+    lo = fminf(lo, d_rp[i]);
+    hi = fmaxf(hi, d_rp[i]);
   }
+  bool saturated = false;
 
-  float s = 1.0f; /* yaw scale */
+  /* 1. Roll/pitch first: if the differential alone spans more than [0, f_max], scale it. */
+  float rp_scale = 1.0f;
+  if (hi - lo > m->f_max) {
+    rp_scale = m->f_max / (hi - lo);
+    lo *= rp_scale;
+    hi *= rp_scale;
+    saturated = true;
+  }
+  /* 2. Collective next: keep T/4 unless that pushes a rotor out of range, then shift
+        it just enough (attitude authority beats thrust, e.g. during a fast descent). */
+  float f0 = 0.25f * thrust;
+  if (f0 + lo < 0.0f) {
+    f0 = -lo;
+    saturated = true;
+  } else if (f0 + hi > m->f_max) {
+    f0 = m->f_max - hi;
+    saturated = true;
+  }
+  float f_rp[4];
+  for (int i = 0; i < 4; ++i) f_rp[i] = f0 + rp_scale * d_rp[i];
+
+  /* 3. Yaw last, with whatever headroom is left (it has the least authority). */
+  float s = 1.0f;
   for (int i = 0; i < 4; ++i) {
     if (f_y[i] > 0.0f && f_rp[i] + f_y[i] > m->f_max) {
       s = fminf(s, fmaxf(0.0f, (m->f_max - f_rp[i]) / f_y[i]));
@@ -109,33 +135,70 @@ bool qr_mixer_update(const qr_mixer_t *m, float thrust, const float torque[3],
       s = fminf(s, fmaxf(0.0f, -f_rp[i] / f_y[i]));
     }
   }
+  if (s < 1.0f) saturated = true;
 
-  bool saturated = s < 1.0f;
   for (int i = 0; i < 4; ++i) {
-    float f = f_rp[i] + s * f_y[i];
-    if (f < 0.0f || f > m->f_max) {
-      f = clampf(f, 0.0f, m->f_max);
-      saturated = true;
-    }
+    const float f = clampf(f_rp[i] + s * f_y[i], 0.0f, m->f_max); /* rounding only */
     rotor_cmd[i] = sqrtf(f / m->kf);
   }
   return saturated;
 }
 
 /* ---------------- attitude ---------------- */
+/* Hamilton product out = a * b. */
+static void quat_mul(const float a[4], const float b[4], float out[4]) {
+  out[0] = a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3];
+  out[1] = a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2];
+  out[2] = a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1];
+  out[3] = a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0];
+}
+
+static void quat_body_z(const float q[4], float z[3]) {
+  z[0] = 2.0f * (q[1] * q[3] + q[0] * q[2]);
+  z[1] = 2.0f * (q[2] * q[3] - q[0] * q[1]);
+  z[2] = 1.0f - 2.0f * (q[1] * q[1] + q[2] * q[2]);
+}
+
 void qr_att_rate_setpoint(const float kp[3], const float rate_limit[3], const float q[4],
                           const float q_sp[4], float rate_sp[3]) {
-  /* q_e = conj(q) * q_sp (Hamilton): rotation from current to desired, body frame. */
-  const float w = q[0], x = -q[1], y = -q[2], z = -q[3];
-  const float ew = w * q_sp[0] - x * q_sp[1] - y * q_sp[2] - z * q_sp[3];
-  const float ev[3] = {
-      w * q_sp[1] + x * q_sp[0] + y * q_sp[3] - z * q_sp[2],
-      w * q_sp[2] - x * q_sp[3] + y * q_sp[0] + z * q_sp[1],
-      w * q_sp[3] + x * q_sp[2] - y * q_sp[1] + z * q_sp[0],
-  };
-  const float two_sign = ew < 0.0f ? -2.0f : 2.0f; /* q and -q: take the short way */
+  /* Reduced attitude: q_red has the desired thrust direction, reached from q by the
+     shortest rotation, and q's heading. */
+  float z[3], z_sp[3], q_red[4];
+  quat_body_z(q, z);
+  quat_body_z(q_sp, z_sp);
+  const float c = z[0] * z_sp[0] + z[1] * z_sp[1] + z[2] * z_sp[2];
+  float qd[4] = {q_sp[0], q_sp[1], q_sp[2], q_sp[3]};
+  const float yaw_w = clampf(kp[2] / kp[0], 0.0f, 1.0f);
+  if (c > -0.9999f && yaw_w < 1.0f) {
+    float tilt[4] = {1.0f + c, z[1] * z_sp[2] - z[2] * z_sp[1], z[2] * z_sp[0] - z[0] * z_sp[2],
+                     z[0] * z_sp[1] - z[1] * z_sp[0]};
+    const float n = sqrtf(tilt[0] * tilt[0] + tilt[1] * tilt[1] + tilt[2] * tilt[2] +
+                          tilt[3] * tilt[3]);
+    for (int i = 0; i < 4; ++i) tilt[i] /= n;
+    quat_mul(tilt, q, q_red);
+    /* q_mix = conj(q_red) * q_sp is a pure rotation about body z (the heading error).
+       Keep only the fraction yaw_w of it, so tilt is corrected first. */
+    const float q_red_inv[4] = {q_red[0], -q_red[1], -q_red[2], -q_red[3]};
+    float q_mix[4];
+    quat_mul(q_red_inv, q_sp, q_mix);
+    if (q_mix[0] < 0.0f) {
+      for (int i = 0; i < 4; ++i) q_mix[i] = -q_mix[i];
+    }
+    const float half = atan2f(q_mix[3], q_mix[0]);
+    const float q_yaw[4] = {cosf(yaw_w * half), 0.0f, 0.0f, sinf(yaw_w * half)};
+    quat_mul(q_red, q_yaw, qd);
+  }
+  /* (if the thrust has to flip completely, the full error already contains no yaw) */
+
+  /* q_e = conj(q) * qd: rotation from current to desired, body frame. */
+  const float q_inv[4] = {q[0], -q[1], -q[2], -q[3]};
+  float qe[4];
+  quat_mul(q_inv, qd, qe);
+  const float two_sign = qe[0] < 0.0f ? -2.0f : 2.0f; /* q and -q: take the short way */
+  /* The yaw gain is divided by yaw_w so the small-signal yaw loop keeps gain kp[2]. */
+  const float k[3] = {kp[0], kp[1], yaw_w > 1e-4f ? kp[2] / yaw_w : kp[2]};
   for (int i = 0; i < 3; ++i) {
-    rate_sp[i] = clampf(kp[i] * two_sign * ev[i], -rate_limit[i], rate_limit[i]);
+    rate_sp[i] = clampf(k[i] * two_sign * qe[i + 1], -rate_limit[i], rate_limit[i]);
   }
 }
 

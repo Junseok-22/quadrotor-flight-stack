@@ -52,9 +52,13 @@ void qr_pid_reset(qr_pid_t *p);
 float qr_pid_update(qr_pid_t *p, float setpoint, float measurement);
 
 /* ---- X-quad mixer ----
- * [thrust N, torque N m] -> rotor speed commands [rad/s]. When a rotor would leave
- * [0, f_max], yaw torque is scaled back first (least authority, lowest priority);
- * anything still out of range is clipped. Returns true if it had to do either. */
+ * [thrust N, torque N m] -> rotor speed commands [rad/s]. Priorities when a rotor
+ * would leave [0, f_max]: roll/pitch torque > collective thrust > yaw torque.
+ *   1. roll/pitch differential scaled down only if it alone spans more than f_max
+ *   2. collective shifted just enough to fit it (e.g. raised near zero thrust, so a
+ *      fast descent keeps attitude authority)
+ *   3. yaw scaled into the remaining headroom (it has the least authority)
+ * Returns true if any of these changed the request. */
 typedef struct {
   float a;           /* arm projection on body x/y: arm / sqrt(2) [m] */
   float km_over_kf;  /* [m] */
@@ -67,8 +71,15 @@ bool qr_mixer_update(const qr_mixer_t *m, float thrust, const float torque[3],
                      float rotor_cmd[4]);
 
 /* ---- Attitude P: body-rate setpoint from quaternion error ----
- * q_e = conj(q) * q_sp; rate_sp = kp .* 2 sign(q_e.w) q_e.xyz, clamped per axis.
- * For small errors 2 q_e.xyz is the body-frame rotation vector. */
+ * Tilt has priority over heading (as in PX4): the desired attitude is replaced by
+ *   q_d = q_red * Rz(w psi),  w = kp_yaw / kp_roll (<= 1),
+ * where q_red turns the current thrust axis onto the desired one by the shortest
+ * rotation and psi is the heading error left after it. Then
+ *   q_e = conj(q) * q_d,  rate_sp = k .* 2 sign(q_e.w) q_e.xyz  (clamped per axis)
+ * with k = (kp_roll, kp_pitch, kp_yaw / w), so for small errors this is the plain
+ * per-axis P with gains kp and 2 q_e.xyz the body-frame rotation vector. Without the
+ * reduction a large heading change bends the thrust axis off its shortest path once
+ * the (much lower) yaw rate limit clamps. */
 void qr_att_rate_setpoint(const float kp[3], const float rate_limit[3], const float q[4],
                           const float q_sp[4], float rate_sp[3]);
 

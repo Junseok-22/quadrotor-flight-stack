@@ -2,50 +2,136 @@
 
 [![ci](https://github.com/Junseok-22/quadrotor-flight-stack/actions/workflows/ci.yml/badge.svg)](https://github.com/Junseok-22/quadrotor-flight-stack/actions/workflows/ci.yml)
 
-Simulator, controllers, EKF, and STM32F4 firmware (Renode HIL), with a ROS 2 ground station.
+A quadrotor flight stack built from scratch. It has:
+- a nonlinear simulator in C++
+- flight controllers in plain C, designed in MATLAB
+- scenario tests that gate CI
 
-| Dir | Contents |
-|---|---|
-| `sim/` | C++20 rigid-body sim (Eigen, GTest) |
-| `control/` | Flight controllers in plain C |
-| `estimation/` | Error-state EKF |
-| `firmware/` | STM32F4 firmware (arm-none-eabi, FreeRTOS, Renode) |
-| `ros2_ws/` | ROS 2 ground station (Lyrical on Ubuntu 26.04) |
-| `matlab/` | Modeling, linearization, and control design |
-| `docs/` | Write-ups and plots |
-| `scripts/` | Environment setup and checks |
+Under way: STM32F4 firmware running in Renode, an error-state EKF, and a ROS 2 ground station.
 
-## Setup (WSL2 Ubuntu 26.04)
-```bash
-bash scripts/setup_wsl.sh   # one-time, needs sudo
-bash scripts/check_env.sh   # builds and runs a hello-world in each toolchain
+The controllers are one heap-free, single-precision C library. The same source runs in the simulator and cross-compiles for a Cortex-M4.
+
+## Highlights
+- **Model-based control design.** The rate and attitude loops are tuned in MATLAB on a linearized model that includes:
+  - motor lag
+  - the gyro filter
+  - a 1.5-sample loop delay
+
+  Margins: rate loop PM 69° / GM 20 dB, attitude loop PM 64° / GM 13 dB. In the nonlinear sim, the C implementation reproduces the MATLAB step response to **0.06° RMS**.
+- **Two position controllers, compared fairly.** A cascaded PID and a geometric SE(3) controller (Lee et al., 2010) with differential-flatness feed-forward. Their translational laws are made provably identical, so the comparison isolates the attitude layer. The cascaded controller tracks a figure-8 to **6.1 cm RMS**, against 11.3 cm for the geometric one. With 30 ms of motor lag, a PD law on SO(3) gets about 2.5× less attitude bandwidth than a rate loop with derivative feedback.
+- **Scenario tests gated in CI.** Each CI run makes 900 flights: 9 scenarios × 2 controllers × 50 seeds. The scenarios cover:
+  - Dryden turbulence and 1-cosine gusts
+  - aggressive waypoint hops
+  - an unmodelled +40% payload
+  - a thrown, tumbling launch
+
+  The suite found four controller problems on its first run: integrator authority, tilt overshoot on heading changes, bent paths from per-axis velocity clamping, and the mixer at zero thrust. All four are fixed, and three now have regression gates.
+- **Embedded-ready C.** 11.8 KB of code and 0 B of static RAM. CI fails if the Cortex-M4 build references the heap, stdio, or any double-precision routine.
+- **CI.** Release and ASan/UBSan builds with 113 tests, an ARM cross-compile, and a scenario Monte Carlo whose results table is posted to the job summary.
+
+## Architecture
+```mermaid
+flowchart LR
+  REF["Reference<br/>figure-8 · waypoints<br/>+ flatness feed-forward"] --> POS
+  subgraph CTRL["control/ — C11, no heap, float only"]
+    direction TB
+    POS["Position loop, 50 Hz<br/>cascaded PI or geometric SE(3)"]
+    ATT["Attitude, 250 Hz–1 kHz<br/>quaternion P → rate PID (cascaded)<br/>SO(3) PD torque law (geometric)"]
+    MIX["Mixer<br/>roll/pitch > thrust > yaw"]
+    POS --> ATT --> MIX
+  end
+  subgraph SIM["sim/ — C++20, Eigen"]
+    direction TB
+    WIND["Wind<br/>mean + Dryden + 1-cos gusts"]
+    PLANT["Quadrotor, 17 states<br/>rigid body, motor lag, drag<br/>RK4 at 1 kHz"]
+    SENS["Sensors<br/>IMU 1 kHz · mag 100 Hz<br/>baro 50 Hz · GPS 10 Hz"]
+    WIND --> PLANT --> SENS
+  end
+  MIX -- "rotor speeds" --> PLANT
+  SENS -- "gyro" --> ATT
+  PLANT -- "pos / vel / attitude<br/>(truth until the EKF)" --> POS
+  MATLAB["matlab/<br/>linearize · tune · margins"] -. "qr_ctrl_gains.h" .-> CTRL
+  CTRL -. "same source" .-> FW["firmware/<br/>STM32F4 in Renode<br/>(in progress)"]
 ```
 
-## Build and test
-```bash
-cmake -S . -B build -G Ninja
-cmake --build build
-ctest --test-dir build --output-on-failure
-```
-Frame and quaternion conventions are in [docs/conventions.md](docs/conventions.md). The attitude controller design (MATLAB) is in [docs/control_design.md](docs/control_design.md).
-On Windows, install MATLAB (Control System Toolbox and Simulink) and the Foxglove desktop app, then run `matlab/hello_day0.m`.
-
-## Running the sim
-```bash
-build/sim/qsim_run hover|spinup|wind log.csv 5
-python3 scripts/plot_log.py log.csv log.png
-
-build/sim/qsim_sensors logs/ 8          # open-loop maneuver with all sensors
-build/sim/qsim_track cascaded figure8 log.csv   # or geometric / geometric_noff; hover|step|figure8|figure8_fast
-python3 scripts/plot_sensors.py logs/ sensors.png
-```
-
-![sensors](docs/plots/sensors.png)
-
-The C flight controller ([control/](control/)) flying the nonlinear sim, compared with the MATLAB design:
+## Results
+### Attitude: C controller vs the MATLAB design
+A 10° roll step, flown by the C controller in the nonlinear sim and overlaid on the MATLAB linear response:
 
 ![closed loop](docs/plots/step_compare.png)
 
-Position tracking with the cascaded PID and the geometric SE(3) controller (see [docs/control_design.md](docs/control_design.md#position-control-cascaded-pid-vs-geometric-se3)):
+### Position tracking
+| Controller | Figure-8 RMS (8 s lap) | Fast figure-8 RMS (~40° tilt) | 2 m step |
+|---|---|---|---|
+| Cascaded PID | **6.1 cm** | **15.9 cm** | 0.1% overshoot, 2.25 s |
+| Geometric SE(3) | 11.3 cm | 17.3 cm | 0.5% overshoot, 3.15 s |
+| Geometric, no rate feed-forward | 12.2 cm | 87.1 cm | — |
 
 ![tracking](docs/plots/tracking_compare.png)
+
+### Scenario suite (50 seeds each, worst case)
+| Scenario | Cascaded | Geometric |
+|---|---|---|
+| Hover, moderate Dryden turbulence | 37 cm RMS | 39 cm RMS |
+| Steady 14 m/s wind | 0.1 cm steady-state error | 0.1 cm |
+| 10 m/s 1-cosine gust | 92 cm peak deviation | 105 cm |
+| Waypoint box: 10 m hops, 90° yaw steps | 13.8 s, no overshoot | 16.6 s, no overshoot |
+| +40% unmodelled payload, figure-8 | 24 cm RMS | 32 cm RMS |
+| Thrown at 120° tilt, 8 rad/s | upright in 1.6 s, 0.7 m altitude lost | 3.5 s, 3.3 m |
+
+![scenarios](docs/plots/scenarios.png)
+
+## Status
+| Area | |
+|---|---|
+| Simulator: rigid body, rotors, drag, wind, sensor models | ✅ |
+| Control design in MATLAB; rate/attitude controllers in C | ✅ |
+| Position control: cascaded PID and geometric SE(3) | ✅ |
+| Scenario tests and Monte Carlo in CI | ✅ |
+| STM32F4 firmware in Renode: FreeRTOS, SPI/I2C drivers, sim ↔ firmware bridge | in progress |
+| Error-state EKF, flight on estimated state | planned |
+| ROS 2 ground station (Foxglove), minimum-snap trajectories, failure handling | planned |
+
+## Repository layout
+| Dir | Contents |
+|---|---|
+| [`sim/`](sim/) | C++20 simulator: rigid body, rotors, sensors, wind, closed loop, scenarios (Eigen, GTest) |
+| [`control/`](control/) | Flight controllers in plain C11: rate/attitude, cascaded position, geometric SE(3), mixer |
+| [`matlab/`](matlab/) | Equations of motion, linearization, loop design; generates `qr_ctrl_gains.h` |
+| [`firmware/`](firmware/) | STM32F4 toolchain and Renode platform (firmware in progress) |
+| [`estimation/`](estimation/) | Error-state EKF (planned) |
+| [`ros2_ws/`](ros2_ws/) | ROS 2 Lyrical workspace for the ground station (scaffold) |
+| [`docs/`](docs/) | Design write-ups and plots |
+| [`scripts/`](scripts/) | Environment setup, plotting, embedded checks |
+
+## Build and run
+Developed on WSL2 Ubuntu 26.04. CI runs on Ubuntu 24.04.
+```bash
+bash scripts/setup_wsl.sh            # one-time: compilers, Eigen, GTest, ARM toolchain, Renode, ROS 2
+bash scripts/check_env.sh            # builds a hello-world in each toolchain
+
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build -j            # 113 tests
+```
+
+Run the simulator and controllers:
+```bash
+build/sim/qsim_track cascaded figure8 log.csv           # or geometric | geometric_noff; hover | step | figure8_fast
+build/sim/qsim_scenarios --seeds 50                     # scenario Monte Carlo, markdown table
+build/sim/qsim_scenarios --log-dir logs/ && python3 scripts/plot_scenarios.py logs/ scenarios.png
+build/sim/qsim_sensors logs/ 8 && python3 scripts/plot_sensors.py logs/ sensors.png
+```
+
+Cross-compile the controllers for the Cortex-M4 and check them:
+```bash
+cmake -S firmware -B build/fw -G Ninja -DCMAKE_TOOLCHAIN_FILE=$PWD/firmware/cmake/arm-none-eabi.cmake
+cmake --build build/fw && scripts/check_embedded.sh build/fw/control/libqr_ctrl.a
+```
+
+The control design needs MATLAB with the Control System and Symbolic Math toolboxes. `matlab/design_attitude.m` regenerates the gains, margins and reference responses.
+
+## Documentation
+- [Conventions](docs/conventions.md): frames (ENU / FLU), quaternions, rotor order
+- [Control design](docs/control_design.md): model, loop shaping, C implementation, cascaded vs geometric comparison
+- [Scenario tests](docs/scenarios.md): wind model, scenarios, Monte Carlo results, what they caught

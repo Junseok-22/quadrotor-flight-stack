@@ -23,7 +23,9 @@ void qr_pos_config_default(qr_pos_config_t *cfg) {
     cfg->kp_pos[i] = kp[i];
     cfg->kp_vel[i] = kv[i];
     cfg->ki_vel[i] = ki[i];
-    cfg->int_limit[i] = 3.0f;
+    /* 0.8 g: rejects ~15 m/s steady wind (rotor + airframe drag) or a +80% payload.
+       Windup is handled by conditional integration; this is only an outer bound. */
+    cfg->int_limit[i] = 8.0f;
   }
   cfg->vel_max_xy = 6.0f;
   cfg->vel_max_z = 3.0f;
@@ -44,12 +46,7 @@ void qr_pos_update(qr_pos_t *c, const qr_ref_t *ref, const float p[3], const flo
 
   float vel_sp[3];
   for (int i = 0; i < 3; ++i) vel_sp[i] = ref->v[i] + k->kp_pos[i] * (ref->p[i] - p[i]);
-  const float vxy = sqrtf(vel_sp[0] * vel_sp[0] + vel_sp[1] * vel_sp[1]);
-  if (vxy > k->vel_max_xy) {
-    vel_sp[0] *= k->vel_max_xy / vxy;
-    vel_sp[1] *= k->vel_max_xy / vxy;
-  }
-  vel_sp[2] = clampf(vel_sp[2], -k->vel_max_z, k->vel_max_z);
+  qr_vel_limit(vel_sp, k->vel_max_xy, k->vel_max_z);
 
   float e[3];
   for (int i = 0; i < 3; ++i) e[i] = vel_sp[i] - v[i];

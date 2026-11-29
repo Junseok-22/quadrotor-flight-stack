@@ -22,7 +22,9 @@ add_library(qr_warnings INTERFACE)
 target_compile_options(qr_warnings INTERFACE -Wall -Wextra -Wpedantic -Wshadow $<$<BOOL:${QR_WERROR}>:-Werror>)
 
 if(QR_SANITIZE)
-  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+  # -O1 as the ASan docs recommend: Eigen at -O0 under ASan is ~500x slower than Release,
+  # which makes the closed-loop scenario tests take minutes. Asserts stay on in Debug.
+  add_compile_options(-O1 -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
   add_link_options(-fsanitize=address,undefined)
 endif()
 

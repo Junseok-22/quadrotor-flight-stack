@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < n; ++i) {
     loop.step();
     const State& b = loop.state().body;
-    const RefSample& r = loop.reference();
+    const RefSample r = loop.reference_at(loop.time());  // reference at the state's time
     const double err = (b.p - r.p).norm();
     sq += err * err;
     mx = std::max(mx, err);

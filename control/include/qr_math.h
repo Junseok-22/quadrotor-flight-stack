@@ -26,6 +26,11 @@ bool qr_rot_from_b3_yaw(const float b3[3], float yaw, float R[9]);
  * <= f_max. Returns true if anything was limited. */
 bool qr_force_limit(float F[3], float tilt_max, float fz_min, float f_max);
 
+/* Limit a world velocity setpoint to |v_xy| <= vmax_xy and |v_z| <= vmax_z by scaling
+ * the whole vector, so its direction (and a straight path to a waypoint) is kept.
+ * Returns true if it was limited. */
+bool qr_vel_limit(float v[3], float vmax_xy, float vmax_z);
+
 /* Component of world force F along the body z axis of attitude q. */
 float qr_thrust_along_body_z(const float F[3], const float q[4]);
 

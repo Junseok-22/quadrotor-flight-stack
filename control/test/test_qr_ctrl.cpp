@@ -1,6 +1,8 @@
 // Unit tests for the C control library.
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <cmath>
 #include <numbers>
 
@@ -141,6 +143,40 @@ TEST(Mixer, ScalesYawFirstToKeepRollPitch) {
   EXPECT_LT(out[3], 0.15);
 }
 
+TEST(Mixer, RaisesCollectiveToKeepRollPitchNearZeroThrust) {
+  // Fast descent: collective near zero, but a roll torque is still needed.
+  const qr_ctrl_config_t cfg = default_cfg();
+  qr_mixer_t m;
+  qr_mixer_init(&m, cfg.arm, cfg.kf, cfg.km, cfg.rotor_speed_max);
+  const float torque[3] = {0.3f, -0.1f, 0.0f};
+  float w[4];
+  EXPECT_TRUE(qr_mixer_update(&m, 0.5f, torque, w));
+  double out[4];
+  forward(cfg, w, out);
+  EXPECT_NEAR(out[1], 0.3, 1e-5);   // roll and pitch kept exactly
+  EXPECT_NEAR(out[2], -0.1, 1e-5);
+  EXPECT_GT(out[0], 0.5);           // by raising the collective
+  EXPECT_LT(*std::min_element(w, w + 4), 1.0f);  // just enough: one rotor at ~zero
+}
+
+TEST(Mixer, ScalesRollPitchOnlyWhenTheyCannotFitAtAnyThrust) {
+  const qr_ctrl_config_t cfg = default_cfg();
+  qr_mixer_t m;
+  qr_mixer_init(&m, cfg.arm, cfg.kf, cfg.km, cfg.rotor_speed_max);
+  const float torque[3] = {5.0f, 0.0f, 0.0f};  // needs > f_max between rotor pairs
+  float w[4];
+  EXPECT_TRUE(qr_mixer_update(&m, 9.80665f, torque, w));
+  double out[4];
+  forward(cfg, w, out);
+  EXPECT_GT(out[1], 0.0);
+  EXPECT_LT(out[1], 5.0);
+  EXPECT_NEAR(std::abs(out[2]), 0.0, 1e-5);  // direction kept: no pitch appears
+  for (float wi : w) {
+    EXPECT_GE(wi, 0.0f);
+    EXPECT_LE(wi, cfg.rotor_speed_max);
+  }
+}
+
 TEST(Mixer, ClipsToRotorLimits) {
   const qr_ctrl_config_t cfg = default_cfg();
   qr_mixer_t m;
@@ -195,6 +231,36 @@ TEST(Attitude, RateSetpointIsClamped) {
   float sp[3];
   qr_att_rate_setpoint(kp, lim, q, q_sp, sp);
   EXPECT_FLOAT_EQ(sp[0], 1.0f);
+}
+
+TEST(Attitude, SmallYawErrorUsesYawGain) {
+  const float kp[3] = {8, 8, 2}, lim[3] = {10, 10, 10};
+  const float q[4] = {1, 0, 0, 0};
+  const double h = 0.5 * 0.02;  // 0.02 rad yaw error
+  const float q_sp[4] = {static_cast<float>(std::cos(h)), 0, 0, static_cast<float>(std::sin(h))};
+  float sp[3];
+  qr_att_rate_setpoint(kp, lim, q, q_sp, sp);
+  EXPECT_NEAR(sp[2], 2.0 * 0.02, 1e-4);  // kp_yaw * error, unchanged by the yaw weight
+  EXPECT_NEAR(sp[0], 0.0f, 1e-6f);
+  EXPECT_NEAR(sp[1], 0.0f, 1e-6f);
+}
+
+TEST(Attitude, TiltHasPriorityOverHeading) {
+  // Asked to roll 40 deg and yaw 90 deg at once: the rate setpoint must point the
+  // thrust axis straight at the target (pure body roll here), with yaw as a minor term.
+  const float kp[3] = {8, 8, 2}, lim[3] = {100, 100, 100};
+  const float q[4] = {1, 0, 0, 0};
+  const double r = 40.0 * kPi / 180.0, y = kPi / 2;
+  // q_sp = Rx(r) * Rz(y): its thrust axis is exactly that of a pure 40 deg roll.
+  const double cr = std::cos(r / 2), sr = std::sin(r / 2), cy = std::cos(y / 2), sy = std::sin(y / 2);
+  const float q_sp[4] = {static_cast<float>(cr * cy), static_cast<float>(sr * cy),
+                         static_cast<float>(-sr * sy), static_cast<float>(cr * sy)};
+  float sp[3];
+  qr_att_rate_setpoint(kp, lim, q, q_sp, sp);
+  // Roll dominates; pitch only from the small yaw part (w = 0.25 of 90 deg).
+  EXPECT_GT(sp[0], 4.0f);
+  EXPECT_LT(std::abs(sp[1]), 0.3f * sp[0]);
+  EXPECT_GT(sp[2], 0.0f);
 }
 
 // ---------------- complete controller ----------------

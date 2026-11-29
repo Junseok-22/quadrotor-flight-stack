@@ -30,7 +30,7 @@ TrackStats fly(ClosedLoop& loop, double t_end) {
   double sq = 0.0;
   for (int i = 0; i < n; ++i) {
     loop.step();
-    const double e = (loop.state().body.p - loop.reference().p).norm();
+    const double e = (loop.state().body.p - loop.reference_at(loop.time()).p).norm();
     sq += e * e;
     r.max = std::max(r.max, e);
   }

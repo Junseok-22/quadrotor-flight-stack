@@ -101,6 +101,16 @@ bool qr_force_limit(float F[3], float tilt_max, float fz_min, float f_max) {
   return limited;
 }
 
+bool qr_vel_limit(float v[3], float vmax_xy, float vmax_z) {
+  float scale = 1.0f;
+  const float xy = sqrtf(v[0] * v[0] + v[1] * v[1]), z = fabsf(v[2]);
+  if (xy > vmax_xy) scale = vmax_xy / xy;
+  if (z * scale > vmax_z) scale = vmax_z / z;
+  if (scale >= 1.0f) return false;
+  for (int i = 0; i < 3; ++i) v[i] *= scale;
+  return true;
+}
+
 float qr_thrust_along_body_z(const float F[3], const float q[4]) {
   const float w = q[0], x = q[1], y = q[2], z = q[3];
   const float b3[3] = {2.0f * (x * z + w * y), 2.0f * (y * z - w * x),

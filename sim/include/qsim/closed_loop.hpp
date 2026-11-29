@@ -52,7 +52,8 @@ class ClosedLoop {
   double time() const { return static_cast<double>(tick_) * cfg_.dt; }
   const QuadState& state() const { return state_; }
   QuadState& state() { return state_; }
-  const RefSample& reference() const { return ref_sample_; }
+  const RefSample& reference() const { return ref_sample_; }  // as used on the last step
+  RefSample reference_at(double t) const { return ref_(t); }  // e.g. at time(), for scoring
   Vec3 rate_setpoint() const;
   Vec3 torque_command() const;
   double thrust_command() const { return thrust_; }

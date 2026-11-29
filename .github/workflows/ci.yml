@@ -38,7 +38,19 @@ jobs:
         run: cmake --build build
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure -j4
+
+      # Every scenario for both controllers over 50 seeds of sensor noise and turbulence,
+      # against the same limits as the unit tests. Fails the job if any run fails.
+      - name: Scenario Monte Carlo (50 seeds)
+        if: matrix.name == 'release'
+        run: build/sim/qsim_scenarios --seeds 50 --report scenario_report.md
+      - name: Scenario report
+        if: always() && matrix.name == 'release'
+        run: |
+          if [ -f scenario_report.md ]; then
+            { echo "## Scenario Monte Carlo"; echo; cat scenario_report.md; } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   firmware:
     name: firmware (cortex-m4)
