@@ -27,6 +27,16 @@ Rate gains are normalized: the PID output is an angular acceleration [rad/s²], 
 | attitude | pitch | 10.0 | 64.2 | 13.1 | 1.52 |
 | attitude | yaw | 2.5 | 81.2 | 19.6 | 1.21 |
 
+## Geometric SO(3) attitude law (comparison controller)
+
+The law is M = −k_R e_R − k_Ω e_Ω + feed-forward. Linearized per axis it is a PD controller, with the D term on the low-passed gyro.
+
+| Axis | k_R [N m/rad] | k_Ω [N m s/rad] | ω_c [rad/s] | PM [°] | GM [dB] | M_s |
+|---|---|---|---|---|---|---|
+| roll | 0.4881 | 0.1302 | 15.0 | 49.2 | 25.4 | 1.45 |
+| pitch | 0.4881 | 0.1302 | 15.0 | 49.2 | 25.4 | 1.45 |
+| yaw | 0.1319 | 0.08793 | 6.0 | 64.8 | 34.6 | 1.16 |
+
 ## 10° attitude step
 
 | Axis | Rise [ms] | Overshoot [%] | Settling 2% [ms] | Peak torque [N m] | of available |

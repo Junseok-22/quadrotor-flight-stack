@@ -29,4 +29,8 @@
 /* Attitude P per axis: body-rate setpoint [rad/s] per rad of attitude error. */
 #define QR_ATT_KP { 8.37502572f, 8.37502572f, 2.26579941f }
 
+/* Geometric SO(3) attitude law: M = -kR e_R - kW e_W + ... [N m/rad], [N m s/rad]. */
+#define QR_GEOM_KR { 0.488095933f, 0.488095933f, 0.131896597f }
+#define QR_GEOM_KW { 0.130158915f, 0.130158915f, 0.0879310649f }
+
 #endif /* QR_CTRL_GAINS_H */

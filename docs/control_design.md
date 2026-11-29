@@ -107,3 +107,47 @@ Attitude comes from ground truth until the EKF exists.
 Every row except the noisy roll step is a test in [sim/test/test_closed_loop.cpp](../sim/test/test_closed_loop.cpp). The thresholds are: RMS < 0.1°, max < 0.3°, hover < 0.5°, 45° overshoot < 10%, and yaw within 0.5° by 3 s.
 
 ![step comparison](plots/step_compare.png)
+
+## Position control: cascaded PID vs geometric SE(3)
+Two position controllers live in the C library. Both run their position loops at 50 Hz and share the mixer.
+
+**Cascaded** ([qr_pos.h](../control/include/qr_pos.h)). Velocity setpoint `v_sp = v_ref + Kp·e`. Acceleration `a = a_ref + Kv·(v_sp − v) + Ki·∫(v_sp − v)`. The desired force is `F = m(a + g e₃)`, with tilt (45°) and thrust limits, and the integrator holds while the force is limited. The attitude setpoint has body z along F at the reference heading, and it feeds the Day 5 attitude/rate loops. The collective thrust is F projected onto the current body z axis.
+
+**Geometric** ([qr_geom.h](../control/include/qr_geom.h)). Lee, Leok and McClamroch's SE(3) tracking controller (CDC 2010), adapted to ENU/FLU:
+- **Force:** the same tilt and thrust limits as the cascaded controller.
+- **Desired attitude:** R_d is built from the force direction and the reference heading.
+- **Torque law at 1 kHz:** `M = −k_R e_R − k_Ω e_Ω + Ω×JΩ − J(Ω̂RᵀR_dΩ_d − RᵀR_dΩ̇_d)`.
+- **Feed-forward:** Ω_d and Ω̇_d come from differential flatness. They're computed by central differences of the reference's flat attitude ([trajectory.cpp](../sim/src/trajectory.cpp)).
+
+### Making the comparison fair
+**Same translational law.** The geometric controller uses `k_x = m·Kv·Kp`, `k_v = m·Kv`, and an integral on `−e_v − Kp·e_x`, which is the cascaded loop's own velocity-setpoint error. With these gains the two translational laws are identical for any state. A unit test feeds both controllers the same state sequence, starting 2 m off the reference, and checks that the desired forces agree. Any difference in tracking therefore comes from the attitude layer:
+
+| | Cascaded | Geometric |
+|---|---|---|
+| Attitude | quaternion P (250 Hz) → rate PID with filtered D (1 kHz) | SO(3) PD torque law (1 kHz) |
+| Feed-forward | acceleration only | acceleration, plus Ω_d and Ω̇_d (also run without) |
+
+**Geometric attitude gains** come from the MATLAB script, which uses the same plant, delays, gyro filter and margin specs as the cascaded loops. `pidtune` reached PM 54° by putting the PD zero k_R/k_Ω at 0.35 rad/s, which leaves almost no attitude stiffness. Instead, the zero is pinned at ω_c/4 with ω_c = 15 rad/s, giving PM 49° and GM 25 dB.
+
+### Results
+Measured in the nonlinear sim with ideal sensors. With the full noise model, hover holds within 3 mm for cascaded and 8 mm for geometric, and the slow figure-8 results change by less than 1 mm. Reproduce with `scripts/plot_tracking.py`.
+
+| Controller | Figure-8 RMS / max (8 s lap, ~15° tilt) | Fast figure-8 RMS / max (4.5 s lap, ~40° tilt) | 2 m step overshoot | 5 cm settling |
+|---|---|---|---|---|
+| cascaded PID | **6.0 / 9.2 cm** | **16.5 / 27.1 cm** | 0.1% | **2.25 s** |
+| geometric SE(3) | 11.2 / 17.1 cm | 17.2 / 27.7 cm | 0.5% | 3.15 s |
+| geometric, no rate feed-forward | 12.2 / 18.2 cm | 86.9 / 159 cm | 0.5% | 3.15 s |
+
+![tracking comparison](plots/tracking_compare.png)
+
+### What the comparison shows
+- **On this vehicle the cascaded controller wins, and the reason is actuator lag.** Lee's law assumes torque is applied instantly. Here the motors have a 30 ms lag, so a PD torque law runs out of phase margin early. At 45° PM its attitude tracking bandwidth is set by the PD zero, about 4 rad/s. The cascaded rate PID's derivative on rate acts as angular-acceleration feedback, a second source of phase lead, which supports an attitude loop about 2.5× faster at the same margins. With identical translational laws, that bandwidth is the whole difference: 2× the error on the slow figure-8, and a slower step.
+- **Flatness feed-forward is what makes the geometric controller competitive.** On the aggressive figure-8 it comes within 0.7 cm RMS of the cascaded controller. Without the Ω_d / Ω̇_d terms its error grows 5×, to 87 cm RMS.
+- **Where geometric control should win isn't exercised here.** The cascaded controller already uses a quaternion attitude error, so neither controller relies on small-angle Euler angles. Lee's almost-global convergence matters for large-angle recoveries and flips, which these trajectories don't include.
+- **Likely next steps for the geometric controller:**
+  - run its attitude error into the same inner rate loop: geometric outer loops plus a rate PID, which is roughly PX4's structure
+  - add motor-lag compensation to the torque feed-forward
+
+### Two mistakes caught along the way
+1. **Position integral form.** My first gain matching integrated the position error, `k_i∫e_x`, which is Lee and Goodarzi's form. That's equivalent to the cascaded velocity-error integral only when starting on the reference. On a 2 m step it wound up during the transit and overshot 25%. An independent linear model reproduced the overshoot for *both* integral forms, which pointed at the integrator rather than the attitude layer. Switching to the cascaded form brought the overshoot down to 0.5%.
+2. **Propagating R_d between position updates.** I tried advancing R_d by Ω_d between the 50 Hz updates. It didn't help (RMS rose 0.5 cm), so it was removed. A tilt-error log showed the real cause: the attitude bandwidth described above.
