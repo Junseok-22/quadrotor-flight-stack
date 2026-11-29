@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Day 0 "done when": hello-world builds/runs in each toolchain.
+# Usage: bash scripts/check_env.sh
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BUILD=$ROOT/build/day0
+PASS=0; FAIL=0
+ok()   { echo "  [PASS] $1"; PASS=$((PASS+1)); }
+bad()  { echo "  [FAIL] $1"; FAIL=$((FAIL+1)); }
+step() { echo; echo "== $1"; }
+
+step "Host C++ (CMake + Eigen + GTest)"
+if cmake -S "$ROOT/sim" -B "$BUILD/sim" -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null &&
+   cmake --build "$BUILD/sim" >/dev/null && "$BUILD/sim/hello_sim" &&
+   ctest --test-dir "$BUILD/sim" --output-on-failure >/dev/null; then ok "sim hello + gtest"; else bad "sim hello + gtest"; fi
+
+step "ARM cross toolchain (arm-none-eabi-gcc)"
+if cmake -S "$ROOT/firmware/hello" -B "$BUILD/fw" -G Ninja \
+     -DCMAKE_TOOLCHAIN_FILE="$ROOT/firmware/cmake/arm-none-eabi.cmake" >/dev/null &&
+   cmake --build "$BUILD/fw" >/dev/null; then
+  arm-none-eabi-size "$BUILD/fw/hello_fw.elf"; ok "firmware ELF built"
+else bad "firmware ELF built"; fi
+
+step "Renode (boot hello_fw.elf on STM32F4, read UART)"
+if command -v renode >/dev/null && [ -f "$BUILD/fw/hello_fw.elf" ]; then
+  rm -f "$BUILD/uart.log"
+  OUT=$(timeout 90 renode --disable-xwt --console -e \
+    "\$elf=@$BUILD/fw/hello_fw.elf; include @$ROOT/firmware/hello/hello.resc; sysbus.usart2 CreateFileBackend @$BUILD/uart.log true; emulation RunFor \"0.1\"; quit" </dev/null 2>&1)
+  if grep -q "hello from stm32f4" "$BUILD/uart.log" 2>/dev/null; then ok "Renode UART output"; else echo "$OUT" | tail -15; bad "Renode UART output"; fi
+else bad "Renode missing or ELF not built"; fi
+
+step "Python (numpy + matplotlib)"
+if /usr/bin/python3 "$ROOT/scripts/hello_plot.py" "$BUILD/hello_plot.png"; then ok "plot -> $BUILD/hello_plot.png"; else bad "python plot"; fi
+
+step "ROS 2 (colcon build + run node)"
+ROS_SETUP=$(ls /opt/ros/*/setup.bash 2>/dev/null | head -1)
+if [ -n "$ROS_SETUP" ]; then
+  if ( set +u; source "$ROS_SETUP"; cd "$ROOT/ros2_ws" && colcon build --symlink-install >/dev/null &&
+       source install/setup.bash && timeout 10 ros2 run qr_hello hello --ros-args -p count:=1 ) ; then
+    ok "ros2 node ($ROS_SETUP)"; else bad "ros2 node"; fi
+else bad "ROS 2 not installed"; fi
+
+step "Windows side (manual)"
+echo "  - MATLAB: run matlab/hello_day0.m  (needs Control System Toolbox + Simulink)"
+echo "  - Foxglove: install desktop app on Windows; later connect to ws://localhost:8765 (foxglove_bridge)"
+
+echo; echo "Summary: $PASS passed, $FAIL failed"
+[ $FAIL -eq 0 ]

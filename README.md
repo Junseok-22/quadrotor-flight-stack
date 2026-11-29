@@ -1,0 +1,21 @@
+# Quadrotor Flight Stack
+
+Simulator, controllers, EKF, and STM32F4 firmware (Renode HIL), with a ROS 2 ground station.
+
+| Dir | Contents |
+|---|---|
+| `sim/` | C++20 rigid-body sim (Eigen, GTest) |
+| `control/` | Flight controllers in plain C |
+| `estimation/` | Error-state EKF |
+| `firmware/` | STM32F4 firmware (arm-none-eabi, FreeRTOS, Renode) |
+| `ros2_ws/` | ROS 2 ground station (Lyrical on Ubuntu 26.04) |
+| `matlab/` | Modeling, linearization, and control design |
+| `docs/` | Write-ups and plots |
+| `scripts/` | Environment setup and checks |
+
+## Setup (WSL2 Ubuntu 26.04)
+```bash
+bash scripts/setup_wsl.sh   # one-time, needs sudo
+bash scripts/check_env.sh   # builds and runs a hello-world in each toolchain
+```
+On Windows, install MATLAB (Control System Toolbox and Simulink) and the Foxglove desktop app, then run `matlab/hello_day0.m`.
