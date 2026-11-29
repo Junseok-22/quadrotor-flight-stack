@@ -21,6 +21,8 @@ add_executable(qsim_tests
   test/test_rk4.cpp
   test/test_rigid_body.cpp
   test/test_quadrotor.cpp
-  test/test_sensors.cpp)
+  test/test_sensors.cpp
+  test/test_design_params.cpp)
 target_link_libraries(qsim_tests PRIVATE qsim GTest::gtest_main qr_warnings)
+target_include_directories(qsim_tests PRIVATE ${PROJECT_SOURCE_DIR}/control/include)
 gtest_discover_tests(qsim_tests)

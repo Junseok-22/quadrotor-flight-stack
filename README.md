@@ -27,7 +27,7 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
-Frame and quaternion conventions are in [docs/conventions.md](docs/conventions.md).
+Frame and quaternion conventions are in [docs/conventions.md](docs/conventions.md). The attitude controller design (MATLAB) is in [docs/control_design.md](docs/control_design.md).
 On Windows, install MATLAB (Control System Toolbox and Simulink) and the Foxglove desktop app, then run `matlab/hello_day0.m`.
 
 ## Running the sim
