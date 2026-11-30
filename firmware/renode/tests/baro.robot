@@ -57,6 +57,9 @@ Should Measure Altitude Changes
     Execute Command             ${BARO} Pressure 1012.05
     Wait For Line On Uart       time 2 s
     Next Baro Report Should Read    1012.05    20    10.0    0.1
+    # Type at a quiet point, after the telemetry block (as the console tests do). In CI's
+    # portable Renode a command typed mid-block was lost; not reproduced locally, open.
+    Wait For Line On Uart       stack free
     Write Line To Uart          baro zero    waitForEcho=false
     Wait For Line On Uart       baro: altitude zero at the next reading
     Wait For Line On Uart       time 3 s
