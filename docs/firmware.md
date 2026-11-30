@@ -6,7 +6,8 @@ Current state:
 - **Done:**
   - board bring-up: clock tree, time base, console with a heap-free printf, fault reporting
   - FreeRTOS running the rate, attitude and position loops at 1 kHz, 250 Hz and 50 Hz, with timing instrumentation
-- **Next:** the SPI IMU and I2C barometer drivers, and a bridge that feeds the C++ simulator's sensor data into the emulated board. Until then the loops run the real controllers on a synthetic hovering state.
+  - the LSM6DSO IMU over SPI: my own driver, with the rate loop reading its gyro every millisecond
+- **Next:** the I2C barometer driver, and a bridge that feeds the C++ simulator's sensor data into the emulated board. Until the estimator exists, the attitude and position loops run on a synthetic hovering state.
 
 ## Layout
 | Dir | Contents |
@@ -18,6 +19,7 @@ Current state:
 | [`lib/loopstats/`](../firmware/lib/loopstats/) | Loop timing statistics (jitter, latency, execution time). Also unit-tested on the host. |
 | [`app/blinky/`](../firmware/app/blinky/) | Bring-up app: boot banner, heartbeat LED, timing check, fault demo |
 | [`app/flight/`](../firmware/app/flight/) | Flight firmware: the three control loops as FreeRTOS tasks, plus telemetry |
+| [`drivers/lsm6dso/`](../firmware/drivers/lsm6dso/) | LSM6DSO IMU driver. Portable, and unit-tested on the host against a fake device. |
 | [`third_party/FreeRTOS-Kernel/`](https://github.com/FreeRTOS/FreeRTOS-Kernel) | FreeRTOS V11.3.3, MIT license (git submodule) |
 | [`renode/`](../firmware/renode/) | Board description, interactive script, and Robot Framework tests |
 | [`../control/`](../control/) | The flight controllers, cross-compiled from the same sources the simulator runs |
@@ -101,7 +103,7 @@ cfsr 0x00010000  hfsr 0x40000000  FORCED UNDEFINSTR
 
 | Task | Rate | Priority | Stack (words) | Work per iteration |
 |---|---|---|---|---|
-| `rate` | 1000 Hz | 6 | 512 | rate PID + mixer (`qr_ctrl_rate_step`) |
+| `rate` | 1000 Hz | 6 | 512 | IMU read over SPI, then rate PID + mixer (`qr_ctrl_rate_step`) |
 | `attitude` | 250 Hz | 5 | 384 | quaternion attitude P with tilt priority, collective thrust |
 | `position` | 50 Hz | 4 | 512 | position P / velocity PI → force and attitude setpoint |
 | `stress` | 100 Hz | 2 | 128 | off unless the button turns it on (see below) |
@@ -141,7 +143,7 @@ The telemetry task prints one line per loop each second:
 
 ```
 time 3 s
-loop rate     1000 Hz  period  1000.00 us  jitter rms 0.41 max 1.25 us  latency mean 1.71 max 2.76 us  exec mean 9.36 max 9.50 us  miss 0
+loop rate     1000 Hz  period  1000.00 us  jitter rms 0.41 max 1.25 us  latency mean 1.71 max 2.76 us  exec mean 10.73 max 10.75 us  miss 0
 loop attitude  250 Hz  period  3999.98 us  jitter rms 0.20 max 0.75 us  latency mean 13.68 max 14.38 us  exec mean 7.93 max 8.25 us  miss 0
 loop position   50 Hz  period 19999.91 us  jitter rms 0.17 max 0.62 us  latency mean 24.25 max 25.01 us  exec mean 7.84 max 8.12 us  miss 0
 cpu  telemetry 0.0%  IDLE 98.5%  rate 1.2%  attitude 0.3%  stress 0.0%  position 0.1%
@@ -151,16 +153,16 @@ stack free  telemetry 575  IDLE 107  rate 391  attitude 239  stress 98  position
 ### Results (60 s in Renode)
 | Loop | Iterations | Jitter RMS / max | Release latency mean / max | Exec mean / max | Misses |
 |---|---|---|---|---|---|
-| rate, 1 kHz | 60,000 | **0.41 / 1.25 µs** | **1.71 / 2.76 µs** | 9.4 / 9.6 µs | 0 |
-| attitude, 250 Hz | 15,000 | 0.37 / 1.12 µs | 13.8 / 14.6 µs | 8.0 / 8.3 µs | 0 |
-| position, 50 Hz | 3,000 | 0.18 / 1.00 µs | 24.6 / 25.3 µs | 7.9 / 8.1 µs | 0 |
+| rate, 1 kHz | 60,000 | **0.41 / 1.25 µs** | **1.71 / 2.76 µs** | 10.7 / 10.8 µs | 0 |
+| attitude, 250 Hz | 15,000 | 0.38 / 0.88 µs | 15.1 / 15.9 µs | 8.0 / 8.3 µs | 0 |
+| position, 50 Hz | 3,000 | 0.16 / 0.62 µs | 26.0 / 26.4 µs | 7.9 / 8.1 µs | 0 |
 
-CPU is 98.4% idle. Every task keeps at least 62% of its stack unused; the tightest is `attitude`, with 239 of 384 words free.
+All 60,000 IMU reads succeeded. CPU is 98.3% idle. Every task keeps at least 62% of its stack unused; the tightest is `attitude`, with 239 of 384 words free.
 
 **Reading the latency numbers:**
 - **Release latency stacks up down the priority order.** Every tick that releases the attitude loop also releases the rate loop, which runs first. So attitude latency ≈ rate execution + rate latency + a context switch, and position waits for both.
 - **The rate loop's own latency ranges from 1.7 to 2.8 µs.** The longer case is the tick that also releases the slower loops: the kernel moves more tasks to the ready list before switching. That's also most of the rate loop's 1.25 µs max jitter.
-- **Execution time includes the synthetic state's six `sinf`/`cosf` calls,** which stand in for reading sensors.
+- **The rate loop's execution time includes the 14-byte IMU read.** In Renode an SPI transfer takes no emulated time, so only the driver's instructions count. On hardware, 15 bytes at 5.25 MHz is about 23 µs of polling, which would make the read the largest part of the rate loop and makes it the first candidate for DMA. The slower loops' execution time includes a synthetic state's six `sinf`/`cosf` calls.
 
 **Controller cost.** At boot the firmware times each controller step over 200 calls:
 
@@ -192,6 +194,37 @@ With it on, the report shows exactly that:
 
 The stress task shows as 10.1% CPU, its spin-wait. It's the cost a 50 µs critical section anywhere in the firmware imposes on the 1 kHz loop.
 
+## IMU: LSM6DSO over SPI
+The IMU is an ST LSM6DSO (3-axis gyro plus accelerometer), wired the way the Discovery board wires its motion sensor:
+- **SPI1:** PA5 SCK, PA6 MISO, PA7 MOSI, all AF5
+- **Chip select:** a GPIO on PE3
+- **INT1:** PE0
+
+The [SPI driver](../firmware/bsp/stm32f407/spi.c) is a polled master. It runs mode 3 at 5.25 MHz: APB2 / 16, the fastest divider under the sensor's 10 MHz limit. Every wait for a flag is bounded, so a dead bus returns an error instead of hanging the loop. The board code latches chip select high before PE3 becomes an output, so the sensor never sees a glitch at boot.
+
+[The driver](../firmware/drivers/lsm6dso/lsm6dso.h) is portable C behind a transfer callback (one chip-select-framed transaction):
+
+| Step | What it does |
+|---|---|
+| Identify | reads `WHO_AM_I` and refuses anything but `0x6C`, before writing a single register |
+| Reset | sets `SW_RESET` and polls, with a bound, until the bit clears |
+| Configure | `CTRL3_C` = BDU + address auto-increment; gyro and accelerometer at 1666 Hz, ±2000 dps and ±16 g; gyro data-ready on INT1 |
+| Verify | reads every configuration register back and fails on any mismatch |
+| Read | one 15-byte transaction from `OUT_TEMP_L`: temperature, gyro and accelerometer. Converted to rad/s, m/s² and °C with the datasheet sensitivities. |
+
+`CTRL4_C.I2C_disable` stays at its reset value. The IMU is alone on its SPI bus, so its I2C interface never sees another device's traffic.
+
+**Host tests** ([test_lsm6dso.cpp](../firmware/drivers/lsm6dso/test/test_lsm6dso.cpp)) run the driver against a fake device. The fake implements the datasheet's SPI protocol: R/W bit, address auto-increment, a read-only `WHO_AM_I`, and a reset that clears itself after a few polls. They cover:
+- the exact configuration bytes, including the accelerometer full-scale field, whose codes are not in range order
+- datasheet sensitivities at every full scale
+- refusing a wrong or absent part without writing to it
+- a reset timeout
+- a lost write caught by verification
+- bus errors
+- burst framing and the SI conversion
+
+**In Renode** the board file attaches Renode's `LSM6DSO_IMU` model to SPI1 through an `SPIMultiplexer`, driven by PE3. The model drops one bit the silicon keeps: `CTRL3_C.BDU`. The driver's read-back verification caught this on the first boot. Rather than weaken the check, [quadrotor_f4.repl](../firmware/renode/quadrotor_f4.repl) adds two documented register hooks that keep the bit, so the firmware stays exactly what would run on hardware.
+
 ## The emulated board
 [quadrotor_f4.repl](../firmware/renode/quadrotor_f4.repl) builds on Renode's stock STM32F4 description. It adds what the real part and this firmware need:
 
@@ -201,6 +234,7 @@ The stress task shows as 10.1% CPU, its spin-wait. It's the cost a 50 µs critic
 | SysTick at 168 MHz | The stock model clocks SysTick at 72 MHz whatever the firmware configures, so a 1 ms tick would really be 2.3 ms. |
 | DWT cycle counter at 168 MHz | Missing from the stock model. It's needed for loop-timing and jitter measurements. |
 | Four user LEDs (PD12–15), user button (PA0) | Discovery board I/O, used by the tests |
+| LSM6DSO IMU on SPI1, chip select on PE3, INT1 on PE0 | The sensor the flight firmware reads (see above). [quadrotor_f4_mcu.repl](../firmware/renode/quadrotor_f4_mcu.repl) is the same board without it, for the missing-IMU test. |
 
 Renode models the RCC handshakes, so the HSE and PLL start-up path runs as it would on hardware.
 
@@ -223,6 +257,15 @@ Renode models the RCC handshakes, so the HSE and PLL start-up path runs as it wo
 | Headroom | idle > 90%; every task has at least 64 words of stack left |
 | Injected critical section | with the stress task on, rate latency max and jitter max both land between 25 and 40 µs, with no misses |
 
+[imu.robot](../firmware/renode/tests/imu.robot) checks the IMU path, injecting values into the sensor model:
+
+| Test | Checks |
+|---|---|
+| Identify and configure | the boot line (`WHO_AM_I 0x6c`, SPI at 5250 kHz, 1666 Hz, ±2000 dps, ±16 g); the device's registers read from the device side (`CTRL1_XL 0x84`, `CTRL2_G 0x8C`, `CTRL3_C 0x44`, `INT1_CTRL 0x02`); both sensors powered on |
+| Read injected values | two sets of gyro, accelerometer and temperature values, including negative and near-full-scale ones; the firmware's readings must match to within 1 LSB + 0.1%, with no read errors |
+| Full-scale saturation | 2500 / −3000 dps and ±20 g read as ±2293.7 dps and ±15.99 g, never a wrapped sign |
+| Missing IMU | the board without the sensor: `init failed: wrong WHO_AM_I (0x00)`, and the loops keep running with no misses |
+
 ## Build and run
 ```bash
 git submodule update --init                            # FreeRTOS kernel
@@ -231,5 +274,5 @@ cmake --build build/fw                                 # build/fw/app/{blinky,fl
 scripts/check_embedded.sh --allow-float-promotion build/fw/app/blinky/blinky.elf build/fw/app/flight/flight.elf
 
 renode -e '$elf=@build/fw/app/flight/flight.elf; include @firmware/renode/quadrotor.resc; start'
-renode-test firmware/renode/tests/blinky.robot firmware/renode/tests/flight.robot   # needs Renode's tests/requirements.txt (pip)
+renode-test firmware/renode/tests/*.robot     # needs Renode's tests/requirements.txt (pip)
 ```

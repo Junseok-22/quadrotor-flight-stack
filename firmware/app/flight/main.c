@@ -14,6 +14,7 @@
 #include "bsp.h"
 #include "console.h"
 #include "flight_loops.h"
+#include "lsm6dso.h"
 #include "qr_ctrl.h"
 #include "qr_geom.h"
 #include "qr_pos.h"
@@ -33,6 +34,8 @@
 static StaticTask_t s_telem_tcb, s_stress_tcb;
 static StackType_t s_telem_stack[TELEM_STACK], s_stress_stack[STRESS_STACK];
 static volatile bool s_stress;
+static lsm6dso_t s_imu;
+static bool s_imu_ok;
 
 /* Cycles per call of each controller step, averaged over 200 calls, measured at boot. */
 static void benchmark_controllers(void) {
@@ -153,6 +156,17 @@ static void telemetry_task(void *arg) {
                      (unsigned)STRESS_HOLD_US);
     }
     for (int i = 0; i < LOOP_COUNT; ++i) print_loop((loop_id_t)i, &r[i], cyc_per_us);
+    lsm6dso_sample_t imu;
+    if (s_imu_ok && flight_loops_imu_sample(&imu)) {
+      const float r2d = 57.29577951f, g0 = 9.80665f;
+      console_printf("imu  gyro %.2f %.2f %.2f dps  accel %.3f %.3f %.3f g  temp %.1f C  reads %" PRIu32
+                     " errors %" PRIu32 "\n",
+                     (double)(imu.gyro[0] * r2d), (double)(imu.gyro[1] * r2d), (double)(imu.gyro[2] * r2d),
+                     (double)(imu.accel[0] / g0), (double)(imu.accel[1] / g0), (double)(imu.accel[2] / g0),
+                     (double)imu.temp_c, s_imu.reads, s_imu.errors);
+    } else if (!s_imu_ok) {
+      console_puts("imu  offline\n");
+    }
     print_cpu_and_stacks();
     bsp_led_toggle(LED_GREEN);
   }
@@ -170,7 +184,22 @@ int main(void) {
   console_printf("reset: %s\n", bsp_reset_cause());
 
   benchmark_controllers();
-  flight_loops_start();
+
+  const uint32_t spi_hz = bsp_imu_init();
+  lsm6dso_config_t imu_cfg;
+  lsm6dso_config_default(&imu_cfg);
+  uint8_t who = 0;
+  const lsm6dso_err_t imu_err = lsm6dso_init(&s_imu, bsp_imu_transfer, 0, &imu_cfg, &who);
+  s_imu_ok = imu_err == LSM6DSO_OK;
+  if (s_imu_ok) {
+    console_printf("imu: LSM6DSO (WHO_AM_I 0x%02x) on SPI1 at %" PRIu32
+                   " kHz: 1666 Hz, gyro +-2000 dps, accel +-16 g\n",
+                   who, spi_hz / 1000u);
+  } else {
+    console_printf("imu: init failed: %s (WHO_AM_I 0x%02x); flying without gyro\n",
+                   lsm6dso_strerror(imu_err), who);
+  }
+  flight_loops_start(s_imu_ok ? &s_imu : 0);
   xTaskCreateStatic(telemetry_task, "telemetry", TELEM_STACK, 0, 1, s_telem_stack, &s_telem_tcb);
   xTaskCreateStatic(stress_task, "stress", STRESS_STACK, 0, 2, s_stress_stack, &s_stress_tcb);
   console_printf("rtos: FreeRTOS %s, tick %u Hz, loops", tskKERNEL_VERSION_NUMBER,

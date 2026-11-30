@@ -75,7 +75,8 @@ jobs:
 
       - name: Heap-free, single precision
         run: |
-          scripts/check_embedded.sh build/fw/control/libqr_ctrl.a build/fw/lib/fmt/libqr_fmt.a
+          scripts/check_embedded.sh build/fw/control/libqr_ctrl.a build/fw/lib/fmt/libqr_fmt.a \
+            build/fw/lib/loopstats/libloop_stats.a build/fw/drivers/lsm6dso/libdrv_lsm6dso.a
           scripts/check_embedded.sh --allow-float-promotion build/fw/app/blinky/blinky.elf build/fw/app/flight/flight.elf
 
       - name: Cache Renode
@@ -98,9 +99,10 @@ jobs:
 
       # Boots the firmware on the emulated STM32F407 board. blinky: console, LED timing,
       # SysTick vs DWT, fault reporter. flight: FreeRTOS loop rates, jitter, latency,
-      # CPU and stack headroom, and detection of an injected critical section.
+      # CPU and stack headroom, detection of an injected critical section. imu: LSM6DSO
+      # identification, configuration, injected data, saturation, missing sensor.
       - name: Renode tests
-        run: renode-test firmware/renode/tests/blinky.robot firmware/renode/tests/flight.robot
+        run: renode-test firmware/renode/tests/blinky.robot firmware/renode/tests/flight.robot firmware/renode/tests/imu.robot
 
       - name: Keep Renode logs on failure
         if: failure()

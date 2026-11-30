@@ -1,33 +1,21 @@
-// Quadrotor flight controller board: STM32F407 on the STM32F4 Discovery pinout.
-// Extends Renode's stock STM32F4 with what the real part and this firmware need:
-// core-coupled RAM, timing models clocked at the 168 MHz the firmware configures,
-// a DWT cycle counter, the four user LEDs and the user button.
-using "platforms/cpus/stm32f4.repl"
+// Quadrotor flight controller board: the MCU (quadrotor_f4_mcu.repl) plus its sensors.
+using "./quadrotor_f4_mcu.repl"
 
-// 64 KB CCM (holds the main stack); the stock model omits it.
-ccm: Memory.MappedMemory @ sysbus 0x10000000
-    size: 0x10000
+// IMU: ST LSM6DSO on SPI1, the Discovery's motion-sensor wiring: chip select on PE3
+// (active low, through a multiplexer so the bus can take more devices), INT1 on PE0.
+spi1Cs: SPI.SPIMultiplexer @ spi1
+    init:
+        SetActiveLow 0
 
-// SysTick and DWT count HCLK (168 MHz), not the stock model's 72 MHz.
-nvic:
-    systickFrequency: 168000000
+// Gap in Renode 1.17's LSM6DSO model (it logs it as unhandled): CTRL3_C.BDU, bit 6, is
+// dropped on write. The silicon keeps it, and the driver verifies its configuration by
+// reading it back, so these hooks keep the written bit (per device instance; written
+// with the rest of CTRL3_C, so a software reset clears it, as on the chip).
+imu: Sensors.LSM6DSO_IMU @ spi1Cs 0x0
+    Interrupt1 -> gpioPortE@0
+    init:
+        AddAfterWriteByteHook 0x12 "import System; System.AppDomain.CurrentDomain.SetData('lsm6dso_bdu_%d' % self.GetHashCode(), int(value) & 0x40)"
+        AddAfterReadByteHook 0x12 "import System; v = System.AppDomain.CurrentDomain.GetData('lsm6dso_bdu_%d' % self.GetHashCode()); value = value | (v or 0)"
 
-dwt: Miscellaneous.DWT @ sysbus 0xE0001000
-    frequency: 168000000
-
-cpu:
-    PerformanceInMips: 168
-
-greenLed: Miscellaneous.LED @ gpioPortD 12
-orangeLed: Miscellaneous.LED @ gpioPortD 13
-redLed: Miscellaneous.LED @ gpioPortD 14
-blueLed: Miscellaneous.LED @ gpioPortD 15
-
-gpioPortD:
-    12 -> greenLed@0
-    13 -> orangeLed@0
-    14 -> redLed@0
-    15 -> blueLed@0
-
-userButton: Miscellaneous.Button @ gpioPortA 0
-    -> gpioPortA@0
+gpioPortE:
+    3 -> spi1Cs@0

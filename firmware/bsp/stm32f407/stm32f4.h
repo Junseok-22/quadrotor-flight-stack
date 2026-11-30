@@ -37,6 +37,7 @@ typedef struct {
 #define RCC_AHB1ENR_GPIODEN (1u << 3)
 #define RCC_APB1ENR_USART2EN (1u << 17)
 #define RCC_APB1ENR_PWREN (1u << 28)
+#define RCC_APB2ENR_SPI1EN (1u << 12)
 
 /* ---- FLASH interface (RM0090 §3.9) ---- */
 typedef struct {
@@ -68,6 +69,23 @@ typedef struct {
 #define USART_CR1_TE (1u << 3)
 #define USART_CR1_UE (1u << 13)
 
+/* ---- SPI (RM0090 §28.5) ---- */
+typedef struct {
+  IO CR1, CR2, SR, DR, CRCPR, RXCRCR, TXCRCR, I2SCFGR, I2SPR;
+} spi_t;
+#define SPI_CR1_CPHA (1u << 0)
+#define SPI_CR1_CPOL (1u << 1)
+#define SPI_CR1_MSTR (1u << 2)
+#define SPI_CR1_BR_Pos 3u
+#define SPI_CR1_SPE (1u << 6)
+#define SPI_CR1_SSI (1u << 8)
+#define SPI_CR1_SSM (1u << 9)
+#define SPI_SR_RXNE (1u << 0)
+#define SPI_SR_TXE (1u << 1)
+#define SPI_SR_MODF (1u << 5)
+#define SPI_SR_OVR (1u << 6)
+#define SPI_SR_BSY (1u << 7)
+
 /* ---- Cortex-M4 system control ---- */
 typedef struct {
   IO CTRL, LOAD, VAL, CALIB;
@@ -97,6 +115,8 @@ typedef struct {
 #define PWR ((pwr_t *)0x40007000u)
 #define GPIOA ((gpio_t *)0x40020000u)
 #define GPIOD ((gpio_t *)0x40020C00u)
+#define GPIOE ((gpio_t *)0x40021000u)
+#define SPI1 ((spi_t *)0x40013000u)
 #define USART2 ((usart_t *)0x40004400u)
 #define SYSTICK ((systick_t *)0xE000E010u)
 #define SCB ((scb_t *)0xE000ED00u)
@@ -112,6 +132,8 @@ _Static_assert(offsetof(rcc_t, CSR) == 0x74, "RCC_CSR");
 _Static_assert(offsetof(gpio_t, BSRR) == 0x18, "GPIO_BSRR");
 _Static_assert(offsetof(gpio_t, AFR) == 0x20, "GPIO_AFRL");
 _Static_assert(offsetof(usart_t, BRR) == 0x08, "USART_BRR");
+_Static_assert(offsetof(spi_t, DR) == 0x0C, "SPI_DR");
+_Static_assert(offsetof(spi_t, I2SPR) == 0x20, "SPI_I2SPR");
 _Static_assert(offsetof(usart_t, CR1) == 0x0C, "USART_CR1");
 _Static_assert(offsetof(scb_t, VTOR) == 0x08, "SCB_VTOR");
 _Static_assert(offsetof(scb_t, SHPR) == 0x18, "SCB_SHPR");

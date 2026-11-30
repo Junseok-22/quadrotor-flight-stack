@@ -2,6 +2,7 @@
 #define BSP_H
 /* Board support for the STM32F407 flight controller (STM32F4 Discovery pinout). */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* ---- Clocks (clock.c) ---- */
@@ -33,5 +34,12 @@ void bsp_board_init(void); /* LEDs, user button, console UART pins and clock */
 void bsp_led(bsp_led_t led, bool on);
 void bsp_led_toggle(bsp_led_t led);
 bool bsp_button(void); /* user button (PA0), true while pressed */
+
+/* IMU on SPI1 (PA5 SCK, PA6 MISO, PA7 MOSI; chip select PE3), the STM32F4 Discovery's
+ * motion-sensor wiring. bsp_imu_init() sets up the bus (mode 3, <= 10 MHz) and returns
+ * the actual SPI clock. bsp_imu_transfer() is one chip-select-framed transaction, with
+ * the signature the sensor drivers take (ctx unused). */
+uint32_t bsp_imu_init(void);
+int bsp_imu_transfer(void *ctx, const uint8_t *tx, uint8_t *rx, size_t n);
 
 #endif /* BSP_H */

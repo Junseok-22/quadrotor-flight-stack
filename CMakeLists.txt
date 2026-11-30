@@ -32,4 +32,5 @@ enable_testing()
 add_subdirectory(control)
 add_subdirectory(firmware/lib/fmt)        # host builds of portable firmware libraries,
 add_subdirectory(firmware/lib/loopstats)  # for their unit tests
+add_subdirectory(firmware/drivers/lsm6dso)
 add_subdirectory(sim)

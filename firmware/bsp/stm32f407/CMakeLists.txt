@@ -1,7 +1,7 @@
 # Chip and board support. OBJECT libraries, not static archives: strong definitions that
 # override weak ones (SysTick_Handler, bsp_fault_handler) would otherwise be left in the
 # archive, since the weak default already satisfies the linker.
-add_library(bsp_stm32f407 OBJECT startup.c clock.c gpio.c uart.c systime.c board.c)
+add_library(bsp_stm32f407 OBJECT startup.c clock.c gpio.c uart.c spi.c systime.c board.c)
 target_include_directories(bsp_stm32f407 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bsp_stm32f407 PRIVATE fw_warnings)
 target_link_options(bsp_stm32f407 INTERFACE

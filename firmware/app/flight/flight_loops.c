@@ -42,6 +42,8 @@ typedef struct {
   float rotor_cmd[4]; /* [rad/s] */
 } rate_out_t;
 
+static lsm6dso_t *s_imu;
+
 #define MAILBOX(name, type)        \
   static StaticQueue_t name##_ctl; \
   static uint8_t name##_buf[sizeof(type)]; \
@@ -50,6 +52,10 @@ typedef struct {
 MAILBOX(s_pos_box, pos_out_t);
 MAILBOX(s_att_box, att_out_t);
 MAILBOX(s_rate_box, rate_out_t);
+MAILBOX(s_imu_box, lsm6dso_sample_t);
+
+/* The IMU is mounted with its axes on the body axes (x forward, y left, z up). */
+static void imu_to_body(lsm6dso_sample_t *s) { (void)s; }
 
 /* ---- Tasks ---- */
 static StaticTask_t s_tcb[LOOP_COUNT];
@@ -98,8 +104,13 @@ static void rate_task(void *arg) {
     att_out_t a;
     (void)xQueuePeek(s_att_box, &a, 0);
     qr_ctrl_set_rate_setpoint(&ctrl, a.rate_sp);
-    float q[4], gyro[3], p[3], v[3];
-    synthetic_state(now_s(), q, gyro, p, v);
+    float gyro[3] = {0.0f, 0.0f, 0.0f};
+    lsm6dso_sample_t imu;
+    if (s_imu && lsm6dso_read(s_imu, &imu) == LSM6DSO_OK) {
+      imu_to_body(&imu);
+      for (int i = 0; i < 3; ++i) gyro[i] = imu.gyro[i];
+      (void)xQueueOverwrite(s_imu_box, &imu);
+    }
     rate_out_t out;
     qr_ctrl_rate_step(&ctrl, gyro, a.thrust, out.rotor_cmd);
     (void)xQueueOverwrite(s_rate_box, &out);
@@ -158,8 +169,10 @@ static void position_task(void *arg) {
   }
 }
 
-void flight_loops_start(void) {
+void flight_loops_start(lsm6dso_t *imu) {
   const uint32_t cycles_per_tick = bsp_clocks()->hclk_hz / RATE_HZ;
+  s_imu = imu;
+  s_imu_box = xQueueCreateStatic(1, sizeof(lsm6dso_sample_t), s_imu_box_buf, &s_imu_box_ctl);
   s_pos_box = xQueueCreateStatic(1, sizeof(pos_out_t), s_pos_box_buf, &s_pos_box_ctl);
   s_att_box = xQueueCreateStatic(1, sizeof(att_out_t), s_att_box_buf, &s_att_box_ctl);
   s_rate_box = xQueueCreateStatic(1, sizeof(rate_out_t), s_rate_box_buf, &s_rate_box_ctl);
@@ -187,4 +200,8 @@ void flight_loops_take_stats(loop_id_t id, loop_report_t *r) {
   taskENTER_CRITICAL();
   loop_stats_take(&s_stats[id], r);
   taskEXIT_CRITICAL();
+}
+
+bool flight_loops_imu_sample(lsm6dso_sample_t *out) {
+  return s_imu_box && xQueuePeek(s_imu_box, out, 0) == pdTRUE;
 }
