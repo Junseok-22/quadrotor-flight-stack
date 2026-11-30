@@ -18,11 +18,16 @@
 #include "ringbuf.h"
 #include "stm32f4.h"
 
+/* Called from the USART interrupt after each received byte is queued (optional). */
+typedef void (*serial_rx_hook_t)(uint8_t byte, void *ctx);
+
 typedef struct {
   usart_t *usart;
   dma_t *dma;
   unsigned tx_stream, channel;
   ringbuf_t txq, rxq;
+  serial_rx_hook_t rx_hook;
+  void *rx_hook_ctx;
   volatile uint32_t tx_inflight; /* bytes the TX stream is sending now */
   volatile uint32_t tx_errors, rx_overruns;
   bool panic;
@@ -35,6 +40,8 @@ typedef struct {
   unsigned tx_dma_irq, usart_irq, irq_priority;
   uint8_t *tx_buf, *rx_buf;
   uint32_t tx_size, rx_size;     /* powers of two */
+  serial_rx_hook_t rx_hook;      /* may be NULL */
+  void *rx_hook_ctx;
 } serial_config_t;
 
 /* The USART must already be configured (uart_init); this adds the buffering. */

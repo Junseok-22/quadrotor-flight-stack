@@ -118,3 +118,55 @@ jobs:
             logs/
             snapshots/
           if-no-files-found: ignore
+
+  hil:
+    name: hil (simulator <-> firmware in renode)
+    runs-on: ubuntu-24.04
+    env:
+      RENODE_VERSION: 1.17.1
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true  # FreeRTOS kernel
+
+      - name: Install toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ libeigen3-dev libgtest-dev \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+      - name: Build the firmware and the simulator
+        run: |
+          cmake -S firmware -B build/fw -G Ninja -DQR_WERROR=ON \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/firmware/cmake/arm-none-eabi.cmake
+          cmake --build build/fw
+          cmake -S . -B build/rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DQR_WERROR=ON
+          cmake --build build/rel --target qsim_hil
+
+      - name: Cache Renode
+        uses: actions/cache@v4
+        with:
+          path: ~/renode
+          key: renode-${{ env.RENODE_VERSION }}-linux-portable
+
+      - name: Install Renode
+        run: |
+          if [ ! -x ~/renode/renode ]; then
+            mkdir -p ~/renode
+            curl -fsSL "https://github.com/renode/renode/releases/download/v${RENODE_VERSION}/renode-${RENODE_VERSION}.linux-portable.tar.gz" |
+              tar xz -C ~/renode --strip-components=1
+          fi
+          echo "$HOME/renode" >> "$GITHUB_PATH"
+
+      # The simulator flies the firmware in lockstep for 5 s of simulated time. Fails if any
+      # frame is lost, damaged, unanswered or out of order, on either side of the link.
+      - name: Hardware-in-the-loop round trip
+        run: scripts/run_hil.sh -- --steps 5000 --check --log build/rel/hil/hover.csv
+
+      - name: Keep HIL logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hil-logs
+          path: build/rel/hil/
+          if-no-files-found: ignore

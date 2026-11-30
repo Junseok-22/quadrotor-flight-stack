@@ -38,6 +38,7 @@ typedef struct {
 #define RCC_AHB1ENR_GPIOAEN (1u << 0)
 #define RCC_AHB1ENR_GPIODEN (1u << 3)
 #define RCC_APB1ENR_USART2EN (1u << 17)
+#define RCC_APB1ENR_USART3EN (1u << 18)
 #define RCC_APB1ENR_PWREN (1u << 28)
 #define RCC_APB2ENR_SPI1EN (1u << 12)
 
@@ -178,6 +179,7 @@ typedef struct {
 #define DMA1 ((dma_t *)0x40026000u)
 #define SPI1 ((spi_t *)0x40013000u)
 #define USART2 ((usart_t *)0x40004400u)
+#define USART3 ((usart_t *)0x40004800u)
 #define SYSTICK ((systick_t *)0xE000E010u)
 #define SCB ((scb_t *)0xE000ED00u)
 #define DWT ((dwt_t *)0xE0001000u)

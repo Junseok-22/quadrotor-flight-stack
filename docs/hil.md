@@ -1,0 +1,105 @@
+# Hardware in the loop: the simulator flies the firmware
+
+The C++ simulator's physics and sensor models close the loop through the unmodified flight firmware, running on the emulated STM32F407 in Renode. The two programs exchange CRC-checked frames over the MCU's USART3, and they advance in lockstep, one millisecond at a time.
+
+```mermaid
+sequenceDiagram
+    participant S as qsim_hil (simulator)
+    participant R as Renode (virtual time)
+    participant F as flight firmware (STM32F407)
+    S->>R: SENSOR frame k over the USART3 socket (90 B, COBS + CRC-16)
+    S->>R: run_for(1 ms) over external control
+    R->>F: bytes arrive on USART3 at 2 Mbaud (450 µs)
+    F->>F: RX interrupt → bridge task decodes → rate loop runs (24 µs)
+    F->>R: MOTOR frame k over USART3 (31 B, 155 µs)
+    R-->>S: run_for returns
+    R->>S: MOTOR frame k from the socket
+    S->>S: rotor commands → physics step k+1
+```
+
+## Why this way
+- **The firmware is unmodified.** It's the same `flight.elf` the Renode tests boot, with its real drivers, FreeRTOS, mailboxes and C controllers. With the simulator attached, its bridge task feeds the loops simulated sensor data. Without it, the loops run as before, on the SPI IMU.
+- **Lockstep, not real time.** The simulator advances Renode's virtual clock through Renode's external-control API: one step of physics, then exactly one step of emulated MCU time. The emulation never runs ahead of or behind the physics, however fast the host is. Today it runs at 0.4× real time.
+- **The rate loop runs on data, as on a real flight controller.** On hardware the rate loop would be released by the IMU's data-ready interrupt. In the loop, each arriving SENSOR frame plays that role: the bridge task wakes the rate task, which computes and answers with a MOTOR frame for that sample. Each simulation step gets exactly one controller step, and nothing depends on the phase between the simulator's steps and the firmware's tick. The attitude, position and barometer loops stay on the tick.
+
+## Protocol
+[bridge_proto.h](../firmware/lib/bridge/bridge_proto.h) is portable C, compiled into both the firmware and the simulator.
+
+**Framing.** A frame on the wire is `COBS(payload) 0x00`. COBS removes every zero byte from the payload, so `0x00` always marks a frame boundary, and a receiver resynchronizes at the next frame after any corruption.
+
+**Payload.** `type (u8) | body | CRC-16/CCITT-FALSE (u16)`. Fields are little-endian, and floats are IEEE-754 binary32, encoded byte by byte so both ends agree. A frame whose length doesn't match its type is rejected.
+
+| Message | Direction | Body | Frame |
+|---|---|---|---|
+| `SENSOR` | simulator → firmware | step number, simulated time, gyro, accelerometer, barometer pressure and temperature, true attitude, position and velocity, validity flags | 90 B |
+| `MOTOR` | firmware → simulator | frame counter, the `SENSOR` step it answers, four rotor speed commands, flags | 31 B |
+
+The true state stands in for the estimator, which comes later, just as in the in-process closed loop.
+
+**Tests** ([test_bridge_proto.cpp](../firmware/lib/bridge/test/test_bridge_proto.cpp)):
+- the CRC check value, and the published COBS vectors, including the 254-byte block edge cases
+- bit-exact round trips, and the little-endian wire layout
+- 500 frames split at random points
+- recovery from line noise, a flipped bit, a truncated frame and a lost delimiter
+- every single-bit error in a frame rejected
+- 2 million random bytes, with none passing as a frame
+
+## Lockstep, step by step
+[RenodeLink](../sim/include/qsim/renode_link.hpp) runs one step as follows:
+1. Send `SENSOR` k over the USART3 socket.
+2. `run_for(1 ms)` over external control. The bytes reach the emulated USART3 at 2 Mbaud. The firmware's receive interrupt wakes the bridge task at the delimiter, the rate loop runs, and `MOTOR` k goes out by DMA. That's about 0.65 ms of the millisecond.
+3. Read the socket, waiting up to 5 ms of real time for bytes still crossing the host's TCP stack. Keep the `MOTOR` frame that answers k.
+4. If none has arrived, give the emulation 50 µs slices until it does. Count the step as late.
+
+The command for step k drives physics step k+1: the same one-step delay as the in-process closed loop.
+
+**Why some steps are late, and why that's acceptable.** Sending on the socket and calling `run_for` use two different connections into Renode. Now and then, a frame reaches the emulated UART after the millisecond has already started, and its reply misses the step. Late steps never lose data:
+- the step still waits for its reply
+- the reply is still applied at the next step
+- the counters report every late step
+
+What they cost is a little virtual time, about 1 ms over 3 s. Even with them:
+- **It isn't the firmware.** The firmware's own counters show the rate loop starting within 6 µs of each decode.
+- **It isn't a slow host.** A 200 ms host wait or a 300 µs pause before `run_for` doesn't remove them.
+
+Making steps bit-reproducible would need the data to enter through the same ordered connection that advances time, for example as an external-control bus peripheral the firmware reads. That's a different transport from a UART.
+
+## Results (3000 steps, ideal sensors, hover at 10 m)
+
+| | Value |
+|---|---|
+| `SENSOR` frames sent / `MOTOR` replies received | **3000 / 3000** |
+| Missing, out-of-order, CRC or framing errors (simulator side) | **0** |
+| CRC, framing, overflow errors and sequence gaps (firmware side) | **0** |
+| Late replies | 1–4 per run (step 0, the switch from tick to frames, plus a few injection-race steps) |
+| Virtual time beyond 3 s | 1–2 ms |
+| Speed | 7.6 s wall per 3 s simulated: **0.39× real time** |
+| Firmware rate loop in the loop | 1000.00 µs period, 24 µs execution, 5.6 µs from decoded frame to loop start |
+| Hover with the firmware's controllers closing the loop | max 9.1 mm, RMS 4.8 mm |
+
+[`scripts/run_hil.sh`](../scripts/run_hil.sh) also checks the firmware's view, from its console: frames received and sent, errors, gaps, and the longest frame time on the wire. The CI `hil` job runs 5000 steps with `--check`, and fails on any lost, damaged, unanswered or out-of-order frame on either side.
+
+## What the emulator taught along the way
+| Finding | Effect | Handling |
+|---|---|---|
+| Renode's STM32 UART model turns BRR into a baud rate assuming an 8 MHz peripheral clock, and paces bytes at that rate | The 2 Mbaud link ran at 382 kbaud: every reply arrived about 2.5 ms late. The console's 115200 baud really ran at 21917. | the board file gives USART2/3 their real 42 MHz clock ([quadrotor_f4_mcu.repl](../firmware/renode/quadrotor_f4_mcu.repl)) |
+| The external-control server accepts a single connection | A port probe used to check that Renode was ready took that connection, and the simulator couldn't connect | the runner waits for Renode's "Listening" log line instead |
+| Renode reads its monitor from stdin and exits at end-of-file | A headless background Renode quit immediately | the monitor goes on a TCP port (`-P`) |
+| Bytes from the socket terminal can enter the UART after a `run_for` has begun | 0.1–0.3% of steps are late | counted and absorbed, as described above |
+
+## Run it
+```bash
+cmake --build build/fw && cmake --build build/rel --target qsim_hil
+scripts/run_hil.sh -- --steps 3000 --check --log hover.csv
+```
+`qsim_hil` also takes:
+- `--noisy`: the full sensor noise model
+- `--control-port` / `--uart-port`: other ports (match them in `hil.resc`)
+- `--step-ms`: more virtual time per step, for measuring latency
+- `--host-wait-ms`: how long to wait for bytes in transit
+
+For an interactive session:
+```bash
+renode -e 'include @firmware/renode/hil.resc'
+```
+Then run `build/rel/sim/qsim_hil` in another terminal. The firmware's console shows the link and loop statistics live.

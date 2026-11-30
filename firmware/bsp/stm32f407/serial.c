@@ -56,9 +56,11 @@ void serial_init(serial_t *s, const serial_config_t *c) {
   (void)ringbuf_init(&s->rxq, c->rx_buf, c->rx_size);
   s->tx_inflight = 0;
   s->tx_errors = s->rx_overruns = 0;
+  s->rx_hook = c->rx_hook;
+  s->rx_hook_ctx = c->rx_hook_ctx;
   s->panic = false;
 
-  RCC->AHB1ENR |= RCC_AHB1ENR_DMA1EN; /* the USART2 TX stream is on DMA1 */
+  RCC->AHB1ENR |= RCC_AHB1ENR_DMA1EN; /* both USART TX streams used here are on DMA1 */
   (void)RCC->AHB1ENR;
   s->usart->CR3 |= USART_CR3_DMAT;
   s->usart->CR1 |= USART_CR1_RXNEIE;
@@ -96,6 +98,7 @@ void serial_usart_isr(serial_t *s) {
     const uint8_t b = (uint8_t)s->usart->DR; /* reading SR then DR also clears ORE */
     if (sr & USART_SR_ORE) s->rx_overruns = s->rx_overruns + 1u;
     (void)ringbuf_write(&s->rxq, &b, 1); /* full: counted in rxq.dropped */
+    if (s->rx_hook) s->rx_hook(b, s->rx_hook_ctx);
   }
 }
 

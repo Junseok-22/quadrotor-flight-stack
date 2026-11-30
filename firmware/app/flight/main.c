@@ -12,6 +12,7 @@
 
 #include "FreeRTOS.h"
 #include "app.h"
+#include "bridge.h"
 #include "bsp.h"
 #include "cli.h"
 #include "console.h"
@@ -65,7 +66,19 @@ void app_print_sensors(void) {
   }
 }
 
+static void print_bridge(void) {
+  if (!bridge_active()) return;
+  bridge_stats_t b;
+  bridge_get_stats(&b);
+  console_printf("bridge  rx %" PRIu32 " tx %" PRIu32 "  crc errors %" PRIu32 " bad %" PRIu32 " overflows %" PRIu32
+                 " gaps %" PRIu32 " dropped %" PRIu32 "/%" PRIu32 " B  frame on wire max %" PRIu32
+                 " us, wake max %" PRIu32 " us\n",
+                 b.frames_rx, b.frames_tx, b.crc_errors, b.bad_frames, b.overflows, b.seq_gaps, b.rx_dropped,
+                 b.tx_dropped_bytes, b.rx_frame_us_max, b.wake_us_max);
+}
+
 void app_print_stats(void) {
+  print_bridge();
   console_stats_t c;
   console_get_stats(&c);
   console_printf("console: dropped %" PRIu32 " B, truncated %" PRIu32 ", dma errors %" PRIu32
@@ -196,6 +209,7 @@ static void telemetry_task(void *arg) {
     }
     for (int i = 0; i < LOOP_COUNT; ++i) print_loop((loop_id_t)i, &r[i], cyc_per_us);
     app_print_sensors();
+    print_bridge();
     print_cpu_and_stacks();
     bsp_led_toggle(LED_GREEN);
   }

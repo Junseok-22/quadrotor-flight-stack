@@ -28,7 +28,7 @@ void console_init(uint32_t baud) {
   uart_init(USART2, bsp_clocks()->pclk1_hz, baud);
   /* RM0090 table 42: USART2_TX = DMA1 stream 6, channel 4. */
   const serial_config_t cfg = {USART2, DMA1, 6u, 4u, USART2_TX_DMA_IRQ, USART2_IRQ, TX_IRQ_PRIORITY,
-                               s_tx,   s_rx, TX_SIZE, RX_SIZE};
+                               s_tx,   s_rx, TX_SIZE, RX_SIZE, 0, 0};
   serial_init(&s_uart, &cfg);
   s_ready = true;
 }

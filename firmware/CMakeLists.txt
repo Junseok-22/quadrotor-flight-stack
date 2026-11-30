@@ -38,6 +38,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../control ${CMAKE_CURRENT_BINARY_D
 add_subdirectory(lib/fmt)
 add_subdirectory(lib/loopstats)
 add_subdirectory(lib/ringbuf)
+add_subdirectory(lib/bridge)
 add_subdirectory(drivers/lsm6dso)
 add_subdirectory(drivers/lps25hb)
 add_subdirectory(bsp/stm32f407)

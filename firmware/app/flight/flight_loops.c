@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "FreeRTOS.h"
+#include "bridge.h"
 #include "bsp.h"
 #include "qr_ctrl.h"
 #include "qr_math.h"
@@ -91,6 +92,22 @@ static void synthetic_state(float t, float q[4], float gyro[3], float p[3], floa
 
 static float now_s(void) { return (float)xTaskGetTickCount() * (1.0f / (float)RATE_HZ); }
 
+/* Attitude, position and velocity for the outer loops: the simulator's true state in
+ * hardware-in-the-loop mode, the synthetic hover otherwise (until the estimator exists). */
+static void vehicle_state(float q[4], float p[3], float v[3]) {
+  bridge_sensor_t b;
+  if (bridge_active() && bridge_latest(&b, 0) && (b.flags & BRIDGE_SENSOR_TRUTH)) {
+    for (int i = 0; i < 4; ++i) q[i] = b.q[i];
+    for (int i = 0; i < 3; ++i) {
+      p[i] = b.pos[i];
+      v[i] = b.vel[i];
+    }
+    return;
+  }
+  float gyro[3];
+  synthetic_state(now_s(), q, gyro, p, v);
+}
+
 static void record(loop_id_t id, uint32_t release, uint32_t start) {
   loop_stats_record(&s_stats[id], release, start, systime_cycles());
 }
@@ -104,23 +121,46 @@ static void rate_task(void *arg) {
   qr_ctrl_init(&ctrl, &cfg);
 
   TickType_t wake = xTaskGetTickCount();
+  bool hil = false;
   for (;;) {
-    vTaskDelayUntil(&wake, 1);
-    const uint32_t start = systime_cycles(), release = systime_last_tick_cycles();
+    /* Released by the 1 kHz tick, or in hardware-in-the-loop mode by each SENSOR frame
+       (the simulator's gyro sample: on hardware, the IMU's data-ready interrupt). */
+    uint32_t release;
+    bridge_sensor_t frame;
+    if (bridge_active()) {
+      hil = true;
+      if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5)) == 0) continue; /* simulator paused */
+      if (!bridge_latest(&frame, &release)) continue;
+    } else {
+      if (hil) {
+        hil = false;
+        wake = xTaskGetTickCount(); /* back to the tick */
+      }
+      vTaskDelayUntil(&wake, 1);
+      release = systime_last_tick_cycles();
+    }
+    const uint32_t start = systime_cycles();
 
     att_out_t a;
     (void)xQueuePeek(s_att_box, &a, 0);
     qr_ctrl_set_rate_setpoint(&ctrl, a.rate_sp);
     float gyro[3] = {0.0f, 0.0f, 0.0f};
-    lsm6dso_sample_t imu;
-    if (s_imu && lsm6dso_read(s_imu, &imu) == LSM6DSO_OK) {
-      imu_to_body(&imu);
-      for (int i = 0; i < 3; ++i) gyro[i] = imu.gyro[i];
-      (void)xQueueOverwrite(s_imu_box, &imu);
+    if (hil) {
+      if (frame.flags & BRIDGE_SENSOR_IMU) {
+        for (int i = 0; i < 3; ++i) gyro[i] = frame.gyro[i];
+      }
+    } else {
+      lsm6dso_sample_t imu;
+      if (s_imu && lsm6dso_read(s_imu, &imu) == LSM6DSO_OK) {
+        imu_to_body(&imu);
+        for (int i = 0; i < 3; ++i) gyro[i] = imu.gyro[i];
+        (void)xQueueOverwrite(s_imu_box, &imu);
+      }
     }
     rate_out_t out;
     qr_ctrl_rate_step(&ctrl, gyro, a.thrust, out.rotor_cmd);
     (void)xQueueOverwrite(s_rate_box, &out);
+    if (hil) bridge_send_motor(frame.seq, out.rotor_cmd);
 
     record(LOOP_RATE, release, start);
   }
@@ -140,8 +180,8 @@ static void attitude_task(void *arg) {
 
     pos_out_t ps;
     (void)xQueuePeek(s_pos_box, &ps, 0);
-    float q[4], gyro[3], p[3], v[3];
-    synthetic_state(now_s(), q, gyro, p, v);
+    float q[4], p[3], v[3];
+    vehicle_state(q, p, v);
     att_out_t out;
     qr_att_rate_setpoint(cfg.att_kp, cfg.rate_limit, q, ps.q_sp, out.rate_sp);
     const float f = qr_thrust_along_body_z(ps.force_sp, q);
@@ -166,8 +206,8 @@ static void position_task(void *arg) {
     vTaskDelayUntil(&wake, POS_TICKS);
     const uint32_t start = systime_cycles(), release = systime_last_tick_cycles();
 
-    float q[4], gyro[3], p[3], v[3];
-    synthetic_state(now_s(), q, gyro, p, v);
+    float q[4], p[3], v[3];
+    vehicle_state(q, p, v);
     pos_out_t out;
     qr_pos_update(&pos, &ref, p, v, out.force_sp, out.q_sp);
     (void)xQueueOverwrite(s_pos_box, &out);
@@ -223,10 +263,11 @@ void flight_loops_start(lsm6dso_t *imu, lps25hb_t *baro) {
   loop_stats_init(&s_stats[LOOP_POSITION], cycles_per_tick * POS_TICKS);
   loop_stats_init(&s_stats[LOOP_BARO], cycles_per_tick * BARO_TICKS);
 
-  xTaskCreateStatic(rate_task, "rate", RATE_STACK, 0, 6, s_rate_stack, &s_tcb[LOOP_RATE]);
+  TaskHandle_t rate = xTaskCreateStatic(rate_task, "rate", RATE_STACK, 0, 6, s_rate_stack, &s_tcb[LOOP_RATE]);
   xTaskCreateStatic(attitude_task, "attitude", ATT_STACK, 0, 5, s_att_stack, &s_tcb[LOOP_ATTITUDE]);
   xTaskCreateStatic(position_task, "position", POS_STACK, 0, 4, s_pos_stack, &s_tcb[LOOP_POSITION]);
   xTaskCreateStatic(baro_task, "baro", BARO_STACK, 0, 3, s_baro_stack, &s_tcb[LOOP_BARO]);
+  bridge_start(rate);
 }
 
 void flight_loops_take_stats(loop_id_t id, loop_report_t *r) {

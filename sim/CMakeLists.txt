@@ -21,6 +21,20 @@ target_link_libraries(qsim_closed_loop PRIVATE qsim_loop qr_warnings)
 add_executable(qsim_track apps/qsim_track.cpp)
 target_link_libraries(qsim_track PRIVATE qsim_loop qr_warnings)
 
+# Renode's external-control client (MIT, vendored from Renode 1.17.1 so it matches the
+# server's protocol): advances the emulation's virtual time for hardware-in-the-loop runs.
+find_package(Threads REQUIRED)
+add_library(renode_api STATIC third_party/renode_api/lib/renode_api.c third_party/renode_api/lib/connection.c)
+target_include_directories(renode_api SYSTEM PUBLIC third_party/renode_api/include)
+target_compile_options(renode_api PRIVATE -fno-strict-aliasing -w)
+target_link_libraries(renode_api PRIVATE Threads::Threads)
+
+add_library(qsim_hil_link src/renode_link.cpp)
+target_link_libraries(qsim_hil_link PUBLIC qsim bridge_proto PRIVATE renode_api qr_warnings)
+
+add_executable(qsim_hil apps/qsim_hil.cpp)
+target_link_libraries(qsim_hil PRIVATE qsim qsim_hil_link qr_warnings)
+
 add_executable(qsim_scenarios apps/qsim_scenarios.cpp)
 target_link_libraries(qsim_scenarios PRIVATE qsim_loop qr_warnings)
 

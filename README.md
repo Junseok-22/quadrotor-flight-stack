@@ -7,8 +7,9 @@ A quadrotor flight stack built from scratch. It has:
 - flight controllers in plain C, designed in MATLAB
 - scenario tests that gate CI
 - bare-metal STM32F407 firmware, tested on an emulated board in Renode
+- hardware in the loop: the simulator flies that firmware, in lockstep, over a UART link
 
-Under way: a simulator ↔ firmware bridge, an error-state EKF, and a ROS 2 ground station.
+Under way: feeding simulated sensor data into the emulated sensors, an error-state EKF, and a ROS 2 ground station.
 
 The controllers are one heap-free, single-precision C library. The same source runs in the simulator and cross-compiles for a Cortex-M4.
 
@@ -32,8 +33,9 @@ The controllers are one heap-free, single-precision C library. The same source r
 - **Flight loops on FreeRTOS.** Rate, attitude and position loops run at 1 kHz, 250 Hz and 50 Hz, with static allocation only. Cycle-counter instrumentation reports per-loop jitter, release latency and execution time. In Renode the rate loop runs 60,000 iterations with **1.25 µs max jitter, 2.8 µs max release latency and no misses**. A deliberately injected 50 µs critical section shows up in the report as the expected ~30 µs, which checks the instrument itself. CI boots both firmware images in Renode and asserts on all of it.
 - **My own sensor drivers: an LSM6DSO IMU over SPI and an LPS25HB barometer over I2C.** Each identifies its part, resets it, configures it, and verifies the configuration by reading it back. Both are unit-tested against fake devices and verified in Renode by injecting values into the sensor models: rates and accelerations read back within 1 LSB, pressure within 0.01 hPa, and altitude matches the ISA model. A missing sensor is reported without stopping the loops. The read-back checks found a gap in each of Renode's sensor models, which I patched in the board description rather than weakening the drivers.
 - **A buffered console and command shell.** Transmit goes through DMA from a lock-free ring, so no task waits for the UART and lines never interleave: 150 kB flooded through a 2 kB ring arrives complete. Receive is interrupt-driven, feeding a shell with `stats`, `sensors`, `reset` and more.
+- **Hardware in the loop, in lockstep.** The C++ simulator flies the unmodified firmware on the emulated MCU. Sensor and motor frames (COBS + CRC-16, a protocol shared by both ends) cross USART3, while the simulator advances Renode's virtual clock one millisecond per step. In the loop, the rate loop runs on each sensor frame, as a real flight controller runs on its gyro's data-ready interrupt. Results: **3000/3000 frames answered with no loss or corruption on either side**, at 0.39× real time, and the firmware's controllers hold hover within 9 mm. CI runs it on every push.
 - **Testing the emulator too.** A 60 s timing run caught rate-loop latency jumping to 147 µs. Experiments isolated it to how Renode's I2C model synchronises with the CPU, not the firmware. A finer quantum fixed it, and every emulator gap found so far is documented with its workaround.
-- **CI.** Release and ASan/UBSan builds with 154 host tests, an ARM cross-compile with 21 Renode tests, and a scenario Monte Carlo whose results table is posted to the job summary.
+- **CI.** Release and ASan/UBSan builds with 164 host tests, an ARM cross-compile with 21 Renode tests, a hardware-in-the-loop run, and a scenario Monte Carlo whose results table is posted to the job summary.
 
 ## Architecture
 ```mermaid
@@ -58,6 +60,7 @@ flowchart LR
   PLANT -- "pos / vel / attitude<br/>(truth until the EKF)" --> POS
   MATLAB["matlab/<br/>linearize · tune · margins"] -. "qr_ctrl_gains.h" .-> CTRL
   CTRL -. "same source" .-> FW["firmware/<br/>STM32F407 + FreeRTOS<br/>1 kHz / 250 Hz / 50 Hz tasks<br/>tested in Renode"]
+  SIM <== "hardware in the loop:<br/>sensor / motor frames over USART3,<br/>lockstep virtual time" ==> FW
 ```
 
 ## Results
@@ -98,7 +101,8 @@ A 10° roll step, flown by the C controller in the nonlinear sim and overlaid on
 | FreeRTOS flight loops with jitter / latency instrumentation | ✅ |
 | IMU: SPI driver for the LSM6DSO, read by the 1 kHz rate loop | ✅ |
 | Barometer: I2C driver for the LPS25HB; buffered DMA console with a command shell | ✅ |
-| Sim ↔ firmware bridge: simulator sensor data into the emulated board, motor commands back | in progress |
+| Hardware-in-the-loop bridge: lockstep simulator ↔ firmware over USART3, lossless | ✅ |
+| Simulated sensor data into the emulated IMU and barometer models; closed-loop flight in CI | in progress |
 | Error-state EKF, flight on estimated state | planned |
 | ROS 2 ground station (Foxglove), minimum-snap trajectories, failure handling | planned |
 
@@ -123,7 +127,7 @@ bash scripts/check_env.sh            # builds a hello-world in each toolchain
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-ctest --test-dir build -j            # 154 tests
+ctest --test-dir build -j            # 164 tests
 ```
 
 Run the simulator and controllers:
@@ -144,10 +148,17 @@ renode -e '$elf=@build/fw/app/flight/flight.elf; include @firmware/renode/quadro
 renode-test firmware/renode/tests/*.robot
 ```
 
+Fly the firmware from the simulator (hardware in the loop, in Renode):
+```bash
+cmake --build build --target qsim_hil
+scripts/run_hil.sh --build build -- --steps 3000 --check
+```
+
 The control design needs MATLAB with the Control System and Symbolic Math toolboxes. `matlab/design_attitude.m` regenerates the gains, margins and reference responses.
 
 ## Documentation
 - [Conventions](docs/conventions.md): frames (ENU / FLU), quaternions, rotor order
 - [Control design](docs/control_design.md): model, loop shaping, C implementation, cascaded vs geometric comparison
 - [Scenario tests](docs/scenarios.md): wind model, scenarios, Monte Carlo results, what they caught
+- [Hardware in the loop](docs/hil.md): lockstep bridge between the simulator and the firmware in Renode, protocol, results
 - [Firmware](docs/firmware.md): boot, clock tree, heap-free printf, fault reporting, FreeRTOS loops and their timing, the IMU and barometer drivers, the console and shell, the emulated board and where it differs from silicon

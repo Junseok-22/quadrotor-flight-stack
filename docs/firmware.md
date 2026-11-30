@@ -9,7 +9,8 @@ Current state:
   - the LSM6DSO IMU over SPI: my own driver, with the rate loop reading its gyro every millisecond
   - the LPS25HB barometer over I2C, read at 25 Hz, with altitude from the ISA model
   - a buffered console (DMA transmit, interrupt receive) with a command shell
-- **Next:** a bridge that feeds the C++ simulator's sensor data into the emulated board. Until the estimator exists, the attitude and position loops run on a synthetic hovering state.
+  - a hardware-in-the-loop bridge: the simulator flies this firmware in lockstep over USART3 ([hil.md](hil.md))
+- **Next:** feeding the simulator's sensor data into the emulated sensor models, so the real SPI and I2C drivers read it. Until the estimator exists, the attitude and position loops run on a synthetic hovering state, or on the simulator's true state in the loop.
 
 ## Layout
 | Dir | Contents |
@@ -17,11 +18,12 @@ Current state:
 | [`bsp/stm32f407/`](../firmware/bsp/stm32f407/) | Register map, startup and vector table, clock tree, GPIO, UART and buffered serial (DMA), SPI, I2C, SysTick and DWT time base, board pinout, linker script |
 | [`sys/`](../firmware/sys/) | Console (`console_printf`, `console_read`) and the fault reporter |
 | [`lib/ringbuf/`](../firmware/lib/ringbuf/) | Lock-free single-producer/single-consumer byte ring. Also unit-tested on the host. |
+| [`lib/bridge/`](../firmware/lib/bridge/) | Simulator bridge protocol (COBS + CRC-16 frames), shared with the simulator and unit-tested on the host |
 | [`lib/fmt/`](../firmware/lib/fmt/) | `qr_fmt`, the heap-free printf. Also built and unit-tested on the host. |
 | [`rtos/`](../firmware/rtos/) | `FreeRTOSConfig.h` and the kernel hooks |
 | [`lib/loopstats/`](../firmware/lib/loopstats/) | Loop timing statistics (jitter, latency, execution time). Also unit-tested on the host. |
 | [`app/blinky/`](../firmware/app/blinky/) | Bring-up app: boot banner, heartbeat LED, timing check, fault demo |
-| [`app/flight/`](../firmware/app/flight/) | Flight firmware: the control loops and the barometer loop as FreeRTOS tasks, telemetry, and the command shell |
+| [`app/flight/`](../firmware/app/flight/) | Flight firmware: the control loops and the barometer loop as FreeRTOS tasks, telemetry, the command shell, and the simulator bridge |
 | [`drivers/lsm6dso/`](../firmware/drivers/lsm6dso/) | LSM6DSO IMU driver. Portable, and unit-tested on the host against a fake device. |
 | [`drivers/lps25hb/`](../firmware/drivers/lps25hb/) | LPS25HB barometer driver. Portable, and unit-tested on the host against a fake device. |
 | [`third_party/FreeRTOS-Kernel/`](https://github.com/FreeRTOS/FreeRTOS-Kernel) | FreeRTOS V11.3.3, MIT license (git submodule) |
@@ -287,6 +289,7 @@ The tests found each of these gaps. The firmware is written for the silicon, and
 | SPI transfers and I2C bus bits take no emulated time | — | documented: on silicon the IMU read is ~23 µs and the barometer read ~225 µs |
 | The RCC model doesn't set the software-reset flag | the reset test | the test checks the reboot, not the reported cause |
 | A reset request needs a `reset` macro to reload the image | the reset test | defined when the board boots |
+| The UART model turns BRR into a baud rate assuming an 8 MHz peripheral clock, and paces bytes at that rate: the console's 115200 baud ran at 21917, and the bridge's 2 Mbaud at 382 kbaud | the HIL link: every reply ~2.5 ms late | the board file gives USART2/3 their real 42 MHz clock |
 
 ## The emulated board
 [quadrotor_f4.repl](../firmware/renode/quadrotor_f4.repl) builds on Renode's stock STM32F4 description. It adds what the real part and this firmware need:

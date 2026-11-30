@@ -47,6 +47,9 @@ int bsp_imu_transfer(void *ctx, const uint8_t *tx, uint8_t *rx, size_t n);
  * mid-transfer: up to nine SCL pulses), then starts I2C1 at 400 kHz; returns the bus
  * clock. bsp_baro_transfer() has the signature the I2C sensor drivers take. */
 uint32_t bsp_baro_init(void);
+
+/* Simulator bridge link on USART3 (PB10 TX, PB11 RX, AF7): pins and clock. */
+void bsp_bridge_uart_init(void);
 int bsp_baro_transfer(void *ctx, uint8_t addr7, const uint8_t *tx, size_t ntx, uint8_t *rx,
                       size_t nrx);
 

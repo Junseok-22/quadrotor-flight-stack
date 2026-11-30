@@ -1,0 +1,25 @@
+:name: Quadrotor hardware-in-the-loop
+:description: The flight firmware on the emulated board, driven by the simulator (qsim_hil).
+
+# The emulation does not run by itself: qsim_hil advances its virtual time through the
+# external-control server, one simulation step at a time, and exchanges bridge frames
+# with the firmware over USART3, which Renode exposes as a raw TCP socket.
+#   renode --disable-xwt --console -e 'include @firmware/renode/hil.resc'
+#   build/rel/sim/qsim_hil --check
+# (scripts/run_hil.sh does both.)
+
+$elf?=@build/fw/app/flight/flight.elf
+$control_port?=3456
+$uart_port?=3457
+
+using sysbus
+mach create "quadrotor"
+machine LoadPlatformDescription $ORIGIN/quadrotor_f4.repl
+# 10 us synchronisation quantum, as in the tests (see tests/common.resource).
+emulation SetGlobalQuantum "0.00001"
+macro reset "sysbus LoadELF $elf"
+sysbus LoadELF $elf
+
+emulation CreateServerSocketTerminal $uart_port "bridge" false
+connector Connect sysbus.usart3 bridge
+emulation CreateExternalControlServer "control" $control_port

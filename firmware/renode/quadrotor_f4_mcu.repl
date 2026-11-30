@@ -17,6 +17,15 @@ nvic:
 dwt: Miscellaneous.DWT @ sysbus 0xE0001000
     frequency: 168000000
 
+// The UART model turns BRR into a baud rate assuming an 8 MHz peripheral clock, and paces
+// characters at that rate: the console's 115200 baud ran at 21917 and the bridge's
+// 2 Mbaud at 382 kbaud. USART2/3 sit on APB1, 42 MHz.
+usart2:
+    frequency: 42000000
+
+usart3:
+    frequency: 42000000
+
 cpu:
     PerformanceInMips: 168
 

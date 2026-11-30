@@ -1,0 +1,68 @@
+#pragma once
+// Hardware-in-the-loop link to the flight firmware running in Renode
+// (firmware/renode/hil.resc). Two connections:
+//   control  Renode's external-control API: advances the emulation's virtual time, so
+//            the simulator and the emulated MCU move in lockstep, one step per call;
+//   bridge   the TCP socket Renode attaches to the MCU's USART3, carrying the
+//            COBS/CRC-16 frames of firmware/lib/bridge/bridge_proto.h.
+//
+// step() sends the SENSOR frame for this step, runs the MCU for one step of virtual
+// time and returns the MOTOR frame that answers it. Bytes still crossing the host's TCP
+// stack when the step ends are waited for in real time; a reply the firmware has
+// genuinely not produced yet costs extra virtual time in short slices, and is counted
+// as late.
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "bridge_proto.h"
+
+struct renode;  // renode_api.h
+
+namespace qsim {
+
+class RenodeLink {
+ public:
+  struct Config {
+    int control_port = 3456;
+    int uart_port = 3457;
+    double step_s = 1e-3;     // virtual time per step
+    double boot_s = 0.05;     // run before the first step: firmware boot
+    double slice_s = 50e-6;   // extra virtual time while a reply is late
+    int max_slices = 40;      // then give up on that reply (2 ms)
+    int host_wait_ms = 5;     // real time to wait for bytes already on their way
+  };
+  struct Stats {
+    uint64_t steps = 0, frames_sent = 0, frames_received = 0, replies = 0;
+    uint64_t late = 0;        // the reply needed extra virtual time
+    std::vector<uint32_t> late_steps;  // the first few, for diagnosis
+    uint64_t missing = 0;     // no reply at all
+    uint64_t stale = 0;       // MOTOR frames answering an earlier SENSOR frame
+    uint32_t crc_errors = 0, bad_frames = 0, overflows = 0;
+    double extra_virtual_s = 0.0;
+  };
+
+  explicit RenodeLink(const Config& cfg);
+  RenodeLink() : RenodeLink(Config{}) {}
+  ~RenodeLink();
+  RenodeLink(const RenodeLink&) = delete;
+  RenodeLink& operator=(const RenodeLink&) = delete;
+
+  std::optional<bridge_motor_t> step(const bridge_sensor_t& sensor);
+  double virtual_time_s() const;
+  const Stats& stats() const { return stats_; }
+
+ private:
+  void run_for(double seconds);
+  // Decode whatever has arrived (waiting up to wait_ms for the first byte); keeps the
+  // MOTOR frame answering want_seq.
+  void receive(uint32_t want_seq, int wait_ms, std::optional<bridge_motor_t>& reply);
+
+  Config cfg_;
+  Stats stats_;
+  renode* renode_ = nullptr;
+  int sock_ = -1;
+  bridge_decoder_t dec_{};
+};
+
+}  // namespace qsim

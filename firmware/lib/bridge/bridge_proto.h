@@ -1,0 +1,98 @@
+#ifndef BRIDGE_PROTO_H
+#define BRIDGE_PROTO_H
+/* Hardware-in-the-loop bridge protocol between the simulator and the flight firmware.
+ *
+ * Shared by both ends (portable C, also compiled into the C++ simulator). On the wire a
+ * frame is COBS(payload) followed by 0x00; COBS removes every 0x00 from the payload, so
+ * the delimiter always marks a frame boundary and a receiver resynchronises at the next
+ * one after any corruption. The payload is
+ *     type (u8) | body | crc16 (u16)
+ * with the CRC-16/CCITT-FALSE of type and body. All multi-byte fields are little-endian
+ * and floats are IEEE-754 binary32, encoded byte by byte so both ends agree whatever
+ * their own layout. A frame whose length doesn't match its type is rejected.
+ *
+ * Messages:
+ *   SENSOR  simulator -> firmware, one per simulation step: IMU, barometer, and the true
+ *           state (attitude, position, velocity) the outer loops use until the
+ *           estimator exists.
+ *   MOTOR   firmware -> simulator, one per rate-loop iteration: rotor speed commands and
+ *           the sequence number of the SENSOR frame they were computed from. */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum { BRIDGE_MSG_SENSOR = 0x01, BRIDGE_MSG_MOTOR = 0x02 };
+
+#define BRIDGE_SENSOR_IMU (1u << 0)  /* gyro and accel valid */
+#define BRIDGE_SENSOR_BARO (1u << 1) /* pressure and temperature valid */
+#define BRIDGE_SENSOR_TRUTH (1u << 2) /* q, pos, vel valid */
+
+typedef struct {
+  uint32_t seq;           /* simulation step */
+  uint64_t time_us;       /* simulation time */
+  float gyro[3];          /* body rate [rad/s], body FLU */
+  float accel[3];         /* specific force [m/s^2], body FLU */
+  float pressure_pa, baro_temp_c;
+  float q[4];             /* true attitude, body -> world, Hamilton [w x y z] */
+  float pos[3], vel[3];   /* true position [m] and velocity [m/s], world ENU */
+  uint8_t flags;          /* BRIDGE_SENSOR_* */
+} bridge_sensor_t;
+
+typedef struct {
+  uint32_t seq;           /* firmware frame counter */
+  uint32_t sensor_seq;    /* SENSOR frame these commands were computed from */
+  float rotor_cmd[4];     /* [rad/s], rotor order FL, FR, RR, RL */
+  uint8_t flags;
+} bridge_motor_t;
+
+typedef struct {
+  uint8_t type; /* BRIDGE_MSG_* */
+  union {
+    bridge_sensor_t sensor;
+    bridge_motor_t motor;
+  } u;
+} bridge_msg_t;
+
+#define BRIDGE_SENSOR_BODY 85u
+#define BRIDGE_MOTOR_BODY 25u
+#define BRIDGE_MAX_PAYLOAD (1u + BRIDGE_SENSOR_BODY + 2u)
+/* COBS adds one byte per 254 (and one up front); plus the delimiter. */
+#define BRIDGE_MAX_FRAME (BRIDGE_MAX_PAYLOAD + BRIDGE_MAX_PAYLOAD / 254u + 2u)
+
+/* CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflection, no final XOR. */
+uint16_t bridge_crc16(const uint8_t *data, size_t n);
+
+/* COBS. encode writes at most n + n/254 + 1 bytes (no delimiter) and returns the count.
+ * decode returns the decoded length, or 0 for malformed input or too little room. */
+size_t bridge_cobs_encode(const uint8_t *in, size_t n, uint8_t *out);
+size_t bridge_cobs_decode(const uint8_t *in, size_t n, uint8_t *out, size_t cap);
+
+/* Whole frames, delimiter included; returns the length (<= BRIDGE_MAX_FRAME) or 0 if
+ * cap is too small. */
+size_t bridge_encode_sensor(const bridge_sensor_t *m, uint8_t *out, size_t cap);
+size_t bridge_encode_motor(const bridge_motor_t *m, uint8_t *out, size_t cap);
+
+/* Byte-stream decoder: feed received bytes one at a time. */
+typedef struct {
+  uint8_t buf[BRIDGE_MAX_FRAME];
+  size_t n;
+  bool overflow;
+  uint32_t frames;       /* valid frames */
+  uint32_t crc_errors;   /* well-formed but CRC mismatch */
+  uint32_t bad_frames;   /* COBS error, wrong length for the type, unknown type */
+  uint32_t overflows;    /* runs of bytes longer than any frame (lost delimiter) */
+} bridge_decoder_t;
+
+void bridge_decoder_init(bridge_decoder_t *d);
+/* Returns true when this byte completed a valid frame, which is then in *out. */
+bool bridge_decoder_push(bridge_decoder_t *d, uint8_t byte, bridge_msg_t *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BRIDGE_PROTO_H */

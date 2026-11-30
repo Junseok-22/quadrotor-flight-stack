@@ -85,3 +85,10 @@ int bsp_baro_transfer(void *ctx, uint8_t addr7, const uint8_t *tx, size_t ntx, u
   (void)ctx;
   return i2c_write_read(I2C1, addr7, tx, ntx, rx, nrx);
 }
+
+void bsp_bridge_uart_init(void) {
+  gpio_config(GPIOB, 10, GPIO_ALTFN, GPIO_NOPULL, 7);
+  gpio_config(GPIOB, 11, GPIO_ALTFN, GPIO_PULLUP, 7);
+  RCC->APB1ENR |= RCC_APB1ENR_USART3EN;
+  (void)RCC->APB1ENR;
+}
