@@ -20,7 +20,8 @@ static void fault_demo(void) {
 int main(void) {
   bsp_board_init();
   const bsp_clocks_t *clk = bsp_clocks();
-  systime_init(clk->hclk_hz);
+  systime_init();
+  systick_start(clk->hclk_hz);
   console_init(115200);
 
   console_printf("\nquadrotor-fw %s\n", FW_VERSION);

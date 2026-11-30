@@ -2,9 +2,11 @@
 
 Bare-metal firmware for an STM32F407 (Cortex-M4F, 168 MHz) on the STM32F4 Discovery pinout. There's no vendor HAL: the register map, startup code and drivers are in this repository. The firmware runs in [Renode](https://renode.io) on an emulated board, and CI tests it there.
 
-Current state: board bring-up.
-- **Done:** clock tree, time base, console with a heap-free printf, fault reporting, and a blinky app.
-- **Next:** FreeRTOS with the 1 kHz / 250 Hz / 50 Hz flight loops, the SPI IMU and I2C barometer drivers, and a bridge that feeds the C++ simulator's sensor data into the emulated board.
+Current state:
+- **Done:**
+  - board bring-up: clock tree, time base, console with a heap-free printf, fault reporting
+  - FreeRTOS running the rate, attitude and position loops at 1 kHz, 250 Hz and 50 Hz, with timing instrumentation
+- **Next:** the SPI IMU and I2C barometer drivers, and a bridge that feeds the C++ simulator's sensor data into the emulated board. Until then the loops run the real controllers on a synthetic hovering state.
 
 ## Layout
 | Dir | Contents |
@@ -12,7 +14,11 @@ Current state: board bring-up.
 | [`bsp/stm32f407/`](../firmware/bsp/stm32f407/) | Register map, startup and vector table, clock tree, GPIO, UART, SysTick and DWT time base, board pinout, linker script |
 | [`sys/`](../firmware/sys/) | Console (`console_printf`) and the fault reporter |
 | [`lib/fmt/`](../firmware/lib/fmt/) | `qr_fmt`, the heap-free printf. Also built and unit-tested on the host. |
+| [`rtos/`](../firmware/rtos/) | `FreeRTOSConfig.h` and the kernel hooks |
+| [`lib/loopstats/`](../firmware/lib/loopstats/) | Loop timing statistics (jitter, latency, execution time). Also unit-tested on the host. |
 | [`app/blinky/`](../firmware/app/blinky/) | Bring-up app: boot banner, heartbeat LED, timing check, fault demo |
+| [`app/flight/`](../firmware/app/flight/) | Flight firmware: the three control loops as FreeRTOS tasks, plus telemetry |
+| [`third_party/FreeRTOS-Kernel/`](https://github.com/FreeRTOS/FreeRTOS-Kernel) | FreeRTOS V11.3.3, MIT license (git submodule) |
 | [`renode/`](../firmware/renode/) | Board description, interactive script, and Robot Framework tests |
 | [`../control/`](../control/) | The flight controllers, cross-compiled from the same sources the simulator runs |
 
@@ -90,6 +96,102 @@ cfsr 0x00010000  hfsr 0x40000000  FORCED UNDEFINSTR
 
 `arm-none-eabi-addr2line -e blinky.elf 0x08000804` resolves to `fault_demo` at `main.c:17`, the `udf` instruction.
 
+## FreeRTOS and the flight loops
+[app/flight](../firmware/app/flight/) runs the control loops as FreeRTOS tasks, released by the 1 kHz kernel tick with `vTaskDelayUntil`:
+
+| Task | Rate | Priority | Stack (words) | Work per iteration |
+|---|---|---|---|---|
+| `rate` | 1000 Hz | 6 | 512 | rate PID + mixer (`qr_ctrl_rate_step`) |
+| `attitude` | 250 Hz | 5 | 384 | quaternion attitude P with tilt priority, collective thrust |
+| `position` | 50 Hz | 4 | 512 | position P / velocity PI → force and attitude setpoint |
+| `stress` | 100 Hz | 2 | 128 | off unless the button turns it on (see below) |
+| `telemetry` | 1 Hz | 1 | 768 | timing report, CPU load, stack headroom |
+
+**Configuration** ([FreeRTOSConfig.h](../firmware/rtos/FreeRTOSConfig.h)):
+- **Memory:** static allocation only; dynamic allocation is off, so there's no FreeRTOS heap.
+- **Overflow checking:** stack-overflow check method 2.
+- **Run-time stats:** from the DWT cycle counter, extended to 64 bits.
+- **Interrupt priorities:** the kernel runs at the lowest; `configMAX_SYSCALL_INTERRUPT_PRIORITY` is 5. Failures report through the console like faults: `configASSERT` prints file and line, and the overflow hook prints the task name.
+- **Who owns SysTick:** the kernel does. Its tick hook drives the firmware's millisecond and 64-bit cycle time base, while bare-metal apps link [systick.c](../firmware/bsp/stm32f407/systick.c) instead.
+
+**Data flow.** The loops pass data through single-slot mailboxes: length-1 queues written with `xQueueOverwrite` and read with `xQueuePeek`.
+- position → attitude: attitude setpoint and force
+- attitude → rate: rate setpoint and thrust
+- rate → actuators: rotor speeds
+
+A loop always reads the latest output of the slower loop above it, and never blocks on it.
+
+### Timing instrumentation
+Each iteration records three DWT timestamps, and [loop_stats](../firmware/lib/loopstats/loop_stats.h) accumulates them:
+
+| Timestamp | Meaning |
+|---|---|
+| release | when the iteration should have started: the instant SysTick reached zero, back-computed in the tick hook from `SysTick->VAL` |
+| start | first line of the task body |
+| end | after its outputs are written |
+
+From these it reports:
+- **period:** start-to-start time
+- **jitter:** period minus nominal, as RMS and max
+- **release latency:** release → start, which covers interrupt entry, the kernel's tick work, and the context switch
+- **execution time:** start → end
+- **misses:** iterations late by half a period, or longer than one period
+
+The telemetry task prints one line per loop each second:
+
+```
+time 3 s
+loop rate     1000 Hz  period  1000.00 us  jitter rms 0.41 max 1.25 us  latency mean 1.71 max 2.76 us  exec mean 9.36 max 9.50 us  miss 0
+loop attitude  250 Hz  period  3999.98 us  jitter rms 0.20 max 0.75 us  latency mean 13.68 max 14.38 us  exec mean 7.93 max 8.25 us  miss 0
+loop position   50 Hz  period 19999.91 us  jitter rms 0.17 max 0.62 us  latency mean 24.25 max 25.01 us  exec mean 7.84 max 8.12 us  miss 0
+cpu  telemetry 0.0%  IDLE 98.5%  rate 1.2%  attitude 0.3%  stress 0.0%  position 0.1%
+stack free  telemetry 575  IDLE 107  rate 391  attitude 239  stress 98  position 387 words
+```
+
+### Results (60 s in Renode)
+| Loop | Iterations | Jitter RMS / max | Release latency mean / max | Exec mean / max | Misses |
+|---|---|---|---|---|---|
+| rate, 1 kHz | 60,000 | **0.41 / 1.25 µs** | **1.71 / 2.76 µs** | 9.4 / 9.6 µs | 0 |
+| attitude, 250 Hz | 15,000 | 0.37 / 1.12 µs | 13.8 / 14.6 µs | 8.0 / 8.3 µs | 0 |
+| position, 50 Hz | 3,000 | 0.18 / 1.00 µs | 24.6 / 25.3 µs | 7.9 / 8.1 µs | 0 |
+
+CPU is 98.4% idle. Every task keeps at least 62% of its stack unused; the tightest is `attitude`, with 239 of 384 words free.
+
+**Reading the latency numbers:**
+- **Release latency stacks up down the priority order.** Every tick that releases the attitude loop also releases the rate loop, which runs first. So attitude latency ≈ rate execution + rate latency + a context switch, and position waits for both.
+- **The rate loop's own latency ranges from 1.7 to 2.8 µs.** The longer case is the tick that also releases the slower loops: the kernel moves more tasks to the ready list before switching. That's also most of the rate loop's 1.25 µs max jitter.
+- **Execution time includes the synthetic state's six `sinf`/`cosf` calls,** which stand in for reading sensors.
+
+**Controller cost.** At boot the firmware times each controller step over 200 calls:
+
+| Step | Cycles per call |
+|---|---|
+| Rate PID + mixer | 932 |
+| Attitude P (tilt priority) | 651 |
+| Position P / velocity PI | 777 |
+| Geometric SO(3) torque law + mixer | 1128 |
+
+The geometric attitude law replaces both cascaded attitude stages, and both designs cost about the same per millisecond:
+- **Cascaded:** 932 + 651/4 ≈ 1095 cycles, because the attitude P runs only every 4 ms.
+- **Geometric:** 1128 cycles, because its torque law runs every 1 ms.
+
+**What these numbers are.** Renode retires one instruction per cycle and models no flash wait states, pipeline stalls or bus contention. On the real STM32F407, cycle counts will be higher: for example 14 cycles for an FPU divide, and stalls on flash-cache misses. Treat the counts as a lower bound and as a regression baseline, not as a hardware measurement.
+
+### Checking the instrument
+A timing meter that reports small numbers is only useful if it would also report large ones. Pressing the user button turns on the `stress` task:
+1. On every 10th tick it spins, preemptibly, until 20 µs before the next tick.
+2. It then holds a `taskENTER_CRITICAL` section for 50 µs. That masks SysTick, so the next tick, and the rate loop it releases, run about 30 µs late.
+
+With it on, the report shows exactly that:
+
+| Rate loop | Normal | Stress on |
+|---|---|---|
+| Release latency, max | 2.76 µs | 31.9 µs |
+| Jitter, max | 1.25 µs | 30.3 µs |
+| Misses | 0 | 0 |
+
+The stress task shows as 10.1% CPU, its spin-wait. It's the cost a 50 µs critical section anywhere in the firmware imposes on the 1 kHz loop.
+
 ## The emulated board
 [quadrotor_f4.repl](../firmware/renode/quadrotor_f4.repl) builds on Renode's stock STM32F4 description. It adds what the real part and this firmware need:
 
@@ -112,12 +214,22 @@ Renode models the RCC handshakes, so the HSE and PLL start-up path runs as it wo
 | SysTick vs DWT | cycles counted per SysTick millisecond are within 0.1% of 168,000 (measured: 167,993–167,999) |
 | Fault report | after a button press: `HardFault`, `CFSR = UNDEFINSTR`, `HFSR = FORCED`, red LED on |
 
+[flight.robot](../firmware/renode/tests/flight.robot) checks the RTOS firmware:
+
+| Test | Checks |
+|---|---|
+| Scheduler start | controller benchmark line; `FreeRTOS V11.3.3, tick 1000 Hz` with the three loops |
+| Loop timing | each loop's iteration count is within 1 of its rate; jitter max < 5 µs; release latency max < 5 / 25 / 40 µs (rate / attitude / position); no misses |
+| Headroom | idle > 90%; every task has at least 64 words of stack left |
+| Injected critical section | with the stress task on, rate latency max and jitter max both land between 25 and 40 µs, with no misses |
+
 ## Build and run
 ```bash
+git submodule update --init                            # FreeRTOS kernel
 cmake -S firmware -B build/fw -G Ninja -DCMAKE_TOOLCHAIN_FILE=$PWD/firmware/cmake/arm-none-eabi.cmake
-cmake --build build/fw                                 # build/fw/app/blinky/blinky.{elf,bin,hex,map}
-scripts/check_embedded.sh --allow-float-promotion build/fw/app/blinky/blinky.elf
+cmake --build build/fw                                 # build/fw/app/{blinky,flight}/*.{elf,bin,hex,map}
+scripts/check_embedded.sh --allow-float-promotion build/fw/app/blinky/blinky.elf build/fw/app/flight/flight.elf
 
-renode -e '$elf=@build/fw/app/blinky/blinky.elf; include @firmware/renode/quadrotor.resc; start'
-renode-test firmware/renode/tests/blinky.robot         # needs Renode's tests/requirements.txt (pip)
+renode -e '$elf=@build/fw/app/flight/flight.elf; include @firmware/renode/quadrotor.resc; start'
+renode-test firmware/renode/tests/blinky.robot firmware/renode/tests/flight.robot   # needs Renode's tests/requirements.txt (pip)
 ```

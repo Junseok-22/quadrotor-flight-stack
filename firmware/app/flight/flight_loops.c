@@ -1,0 +1,190 @@
+#include "flight_loops.h"
+
+#include <math.h>
+
+#include "FreeRTOS.h"
+#include "bsp.h"
+#include "qr_ctrl.h"
+#include "qr_math.h"
+#include "qr_pos.h"
+#include "queue.h"
+#include "systime.h"
+#include "task.h"
+
+#define RATE_HZ 1000u
+#define ATT_TICKS 4u  /* 250 Hz */
+#define POS_TICKS 20u /* 50 Hz */
+#define GRAVITY 9.80665f
+#define RATE_STACK 512u /* words */
+#define ATT_STACK 384u
+#define POS_STACK 512u
+
+static const loop_info_t kInfo[LOOP_COUNT] = {
+    {"rate", RATE_HZ, RATE_STACK},
+    {"attitude", RATE_HZ / ATT_TICKS, ATT_STACK},
+    {"position", RATE_HZ / POS_TICKS, POS_STACK},
+};
+
+const loop_info_t *flight_loop_info(loop_id_t id) { return &kInfo[id]; }
+
+/* ---- Mailboxes ---- */
+typedef struct {
+  float q_sp[4];
+  float force_sp[3]; /* world [N] */
+} pos_out_t;
+
+typedef struct {
+  float rate_sp[3];
+  float thrust; /* [N] */
+} att_out_t;
+
+typedef struct {
+  float rotor_cmd[4]; /* [rad/s] */
+} rate_out_t;
+
+#define MAILBOX(name, type)        \
+  static StaticQueue_t name##_ctl; \
+  static uint8_t name##_buf[sizeof(type)]; \
+  static QueueHandle_t name
+
+MAILBOX(s_pos_box, pos_out_t);
+MAILBOX(s_att_box, att_out_t);
+MAILBOX(s_rate_box, rate_out_t);
+
+/* ---- Tasks ---- */
+static StaticTask_t s_tcb[LOOP_COUNT];
+static StackType_t s_rate_stack[RATE_STACK], s_att_stack[ATT_STACK], s_pos_stack[POS_STACK];
+static loop_stats_t s_stats[LOOP_COUNT];
+
+/* Stand-in vehicle state until sensor data arrives: hovering at 10 m with a small
+ * 0.5 Hz wobble, so the controllers do representative (non-zero) work. */
+static void synthetic_state(float t, float q[4], float gyro[3], float p[3], float v[3]) {
+  const float w = 3.14159265f, a = 0.035f; /* 0.5 Hz, ~2 deg */
+  const float roll = a * sinf(w * t), pitch = a * cosf(w * t);
+  q[0] = cosf(0.5f * roll) * cosf(0.5f * pitch);
+  q[1] = sinf(0.5f * roll) * cosf(0.5f * pitch);
+  q[2] = cosf(0.5f * roll) * sinf(0.5f * pitch);
+  q[3] = -sinf(0.5f * roll) * sinf(0.5f * pitch);
+  gyro[0] = a * w * cosf(w * t);
+  gyro[1] = -a * w * sinf(w * t);
+  gyro[2] = 0.0f;
+  p[0] = 0.05f * sinf(w * t);
+  p[1] = 0.05f * cosf(w * t);
+  p[2] = 10.0f;
+  v[0] = 0.05f * w * cosf(w * t);
+  v[1] = -0.05f * w * sinf(w * t);
+  v[2] = 0.0f;
+}
+
+static float now_s(void) { return (float)xTaskGetTickCount() * (1.0f / (float)RATE_HZ); }
+
+static void record(loop_id_t id, uint32_t release, uint32_t start) {
+  loop_stats_record(&s_stats[id], release, start, systime_cycles());
+}
+
+static void rate_task(void *arg) {
+  (void)arg;
+  static qr_ctrl_t ctrl;
+  qr_ctrl_config_t cfg;
+  qr_ctrl_config_default(&cfg);
+  cfg.dt_rate = 1.0f / (float)RATE_HZ;
+  qr_ctrl_init(&ctrl, &cfg);
+
+  TickType_t wake = xTaskGetTickCount();
+  for (;;) {
+    vTaskDelayUntil(&wake, 1);
+    const uint32_t start = systime_cycles(), release = systime_last_tick_cycles();
+
+    att_out_t a;
+    (void)xQueuePeek(s_att_box, &a, 0);
+    qr_ctrl_set_rate_setpoint(&ctrl, a.rate_sp);
+    float q[4], gyro[3], p[3], v[3];
+    synthetic_state(now_s(), q, gyro, p, v);
+    rate_out_t out;
+    qr_ctrl_rate_step(&ctrl, gyro, a.thrust, out.rotor_cmd);
+    (void)xQueueOverwrite(s_rate_box, &out);
+
+    record(LOOP_RATE, release, start);
+  }
+}
+
+static void attitude_task(void *arg) {
+  (void)arg;
+  qr_ctrl_config_t cfg;
+  qr_ctrl_config_default(&cfg);
+  qr_pos_config_t pcfg;
+  qr_pos_config_default(&pcfg);
+
+  TickType_t wake = xTaskGetTickCount();
+  for (;;) {
+    vTaskDelayUntil(&wake, ATT_TICKS);
+    const uint32_t start = systime_cycles(), release = systime_last_tick_cycles();
+
+    pos_out_t ps;
+    (void)xQueuePeek(s_pos_box, &ps, 0);
+    float q[4], gyro[3], p[3], v[3];
+    synthetic_state(now_s(), q, gyro, p, v);
+    att_out_t out;
+    qr_att_rate_setpoint(cfg.att_kp, cfg.rate_limit, q, ps.q_sp, out.rate_sp);
+    const float f = qr_thrust_along_body_z(ps.force_sp, q);
+    out.thrust = f < pcfg.thrust_min ? pcfg.thrust_min : (f > pcfg.thrust_max ? pcfg.thrust_max : f);
+    (void)xQueueOverwrite(s_att_box, &out);
+
+    record(LOOP_ATTITUDE, release, start);
+  }
+}
+
+static void position_task(void *arg) {
+  (void)arg;
+  static qr_pos_t pos;
+  qr_pos_config_t cfg;
+  qr_pos_config_default(&cfg);
+  cfg.dt = (float)POS_TICKS / (float)RATE_HZ;
+  qr_pos_init(&pos, &cfg);
+  qr_ref_t ref = {{0.0f, 0.0f, 10.0f}, {0}, {0}, 0.0f, {0}, {0}};
+
+  TickType_t wake = xTaskGetTickCount();
+  for (;;) {
+    vTaskDelayUntil(&wake, POS_TICKS);
+    const uint32_t start = systime_cycles(), release = systime_last_tick_cycles();
+
+    float q[4], gyro[3], p[3], v[3];
+    synthetic_state(now_s(), q, gyro, p, v);
+    pos_out_t out;
+    qr_pos_update(&pos, &ref, p, v, out.force_sp, out.q_sp);
+    (void)xQueueOverwrite(s_pos_box, &out);
+
+    record(LOOP_POSITION, release, start);
+  }
+}
+
+void flight_loops_start(void) {
+  const uint32_t cycles_per_tick = bsp_clocks()->hclk_hz / RATE_HZ;
+  s_pos_box = xQueueCreateStatic(1, sizeof(pos_out_t), s_pos_box_buf, &s_pos_box_ctl);
+  s_att_box = xQueueCreateStatic(1, sizeof(att_out_t), s_att_box_buf, &s_att_box_ctl);
+  s_rate_box = xQueueCreateStatic(1, sizeof(rate_out_t), s_rate_box_buf, &s_rate_box_ctl);
+
+  /* Start from level hover so no loop ever reads an empty mailbox. */
+  qr_pos_config_t pcfg;
+  qr_pos_config_default(&pcfg);
+  const pos_out_t pos0 = {{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, pcfg.mass * GRAVITY}};
+  const att_out_t att0 = {{0.0f, 0.0f, 0.0f}, pcfg.mass * GRAVITY};
+  const rate_out_t rate0 = {{0.0f, 0.0f, 0.0f, 0.0f}};
+  (void)xQueueOverwrite(s_pos_box, &pos0);
+  (void)xQueueOverwrite(s_att_box, &att0);
+  (void)xQueueOverwrite(s_rate_box, &rate0);
+
+  loop_stats_init(&s_stats[LOOP_RATE], cycles_per_tick);
+  loop_stats_init(&s_stats[LOOP_ATTITUDE], cycles_per_tick * ATT_TICKS);
+  loop_stats_init(&s_stats[LOOP_POSITION], cycles_per_tick * POS_TICKS);
+
+  xTaskCreateStatic(rate_task, "rate", RATE_STACK, 0, 6, s_rate_stack, &s_tcb[LOOP_RATE]);
+  xTaskCreateStatic(attitude_task, "attitude", ATT_STACK, 0, 5, s_att_stack, &s_tcb[LOOP_ATTITUDE]);
+  xTaskCreateStatic(position_task, "position", POS_STACK, 0, 4, s_pos_stack, &s_tcb[LOOP_POSITION]);
+}
+
+void flight_loops_take_stats(loop_id_t id, loop_report_t *r) {
+  taskENTER_CRITICAL();
+  loop_stats_take(&s_stats[id], r);
+  taskEXIT_CRITICAL();
+}

@@ -59,6 +59,8 @@ jobs:
       RENODE_VERSION: 1.17.1
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true  # FreeRTOS kernel
 
       - name: Install ARM toolchain
         run: |
@@ -74,7 +76,7 @@ jobs:
       - name: Heap-free, single precision
         run: |
           scripts/check_embedded.sh build/fw/control/libqr_ctrl.a build/fw/lib/fmt/libqr_fmt.a
-          scripts/check_embedded.sh --allow-float-promotion build/fw/app/blinky/blinky.elf
+          scripts/check_embedded.sh --allow-float-promotion build/fw/app/blinky/blinky.elf build/fw/app/flight/flight.elf
 
       - name: Cache Renode
         uses: actions/cache@v4
@@ -94,10 +96,11 @@ jobs:
           echo "$HOME/renode" >> "$GITHUB_PATH"
           echo "$HOME/renode-venv/bin" >> "$GITHUB_PATH"
 
-      # Boots the firmware on the emulated STM32F407 board: console output, LED timing,
-      # SysTick vs DWT, and the fault reporter.
+      # Boots the firmware on the emulated STM32F407 board. blinky: console, LED timing,
+      # SysTick vs DWT, fault reporter. flight: FreeRTOS loop rates, jitter, latency,
+      # CPU and stack headroom, and detection of an injected critical section.
       - name: Renode tests
-        run: renode-test firmware/renode/tests/blinky.robot
+        run: renode-test firmware/renode/tests/blinky.robot firmware/renode/tests/flight.robot
 
       - name: Keep Renode logs on failure
         if: failure()
