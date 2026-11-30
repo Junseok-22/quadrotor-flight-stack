@@ -42,4 +42,12 @@ bool bsp_button(void); /* user button (PA0), true while pressed */
 uint32_t bsp_imu_init(void);
 int bsp_imu_transfer(void *ctx, const uint8_t *tx, uint8_t *rx, size_t n);
 
+/* Barometer on I2C1 (PB6 SCL, PB9 SDA, AF4, open drain), the Discovery's I2C1 pins.
+ * bsp_baro_init() first frees a bus a slave may still be holding (SDA low after a reset
+ * mid-transfer: up to nine SCL pulses), then starts I2C1 at 400 kHz; returns the bus
+ * clock. bsp_baro_transfer() has the signature the I2C sensor drivers take. */
+uint32_t bsp_baro_init(void);
+int bsp_baro_transfer(void *ctx, uint8_t addr7, const uint8_t *tx, size_t ntx, uint8_t *rx,
+                      size_t nrx);
+
 #endif /* BSP_H */

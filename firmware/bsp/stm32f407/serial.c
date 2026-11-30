@@ -1,0 +1,122 @@
+#include "serial.h"
+
+#include "uart.h"
+
+#define WAIT_LIMIT 100000u
+
+static inline uint32_t irq_save(void) {
+  uint32_t primask;
+  __asm volatile("mrs %0, primask\n cpsid i" : "=r"(primask)::"memory");
+  return primask;
+}
+static inline void irq_restore(uint32_t primask) { __asm volatile("msr primask, %0" ::"r"(primask) : "memory"); }
+
+static volatile uint32_t *flag_reg(dma_t *dma, unsigned stream, bool clear) {
+  if (clear) return stream < 4u ? &dma->LIFCR : &dma->HIFCR;
+  return stream < 4u ? &dma->LISR : &dma->HISR;
+}
+
+static void stream_stop(dma_t *dma, unsigned n) {
+  dma->S[n].CR &= ~DMA_SxCR_EN;
+  for (uint32_t i = 0; i < WAIT_LIMIT && (dma->S[n].CR & DMA_SxCR_EN); ++i) {
+  }
+  *flag_reg(dma, n, true) = DMA_ALL_FLAGS << dma_flag_shift(n);
+}
+
+static void nvic_enable(unsigned irq, unsigned priority) {
+  NVIC_IPR[irq] = (uint8_t)(priority << 4);
+  NVIC_ISER[irq >> 5] = 1u << (irq & 31u);
+}
+
+/* Start sending the next contiguous run, if idle. Interrupts must be masked (or this is
+ * the TX interrupt itself). */
+static void tx_kick(serial_t *s) {
+  if (s->tx_inflight != 0 || s->panic) return;
+  const uint8_t *p;
+  const uint32_t n = ringbuf_peek_contiguous(&s->txq, &p);
+  if (n == 0) return;
+  dma_stream_t *st = &s->dma->S[s->tx_stream];
+  stream_stop(s->dma, s->tx_stream);
+  s->tx_inflight = n;
+  st->PAR = (uint32_t)(uintptr_t)&s->usart->DR;
+  st->M0AR = (uint32_t)(uintptr_t)p;
+  st->NDTR = n;
+  st->FCR = 0; /* direct mode */
+  __asm volatile("dmb" ::: "memory"); /* the bytes are in RAM before the DMA reads them */
+  st->CR = (s->channel << DMA_SxCR_CHSEL_Pos) | DMA_SxCR_MINC | DMA_SxCR_DIR_M2P |
+           DMA_SxCR_TCIE | DMA_SxCR_TEIE | DMA_SxCR_EN;
+}
+
+void serial_init(serial_t *s, const serial_config_t *c) {
+  s->usart = c->usart;
+  s->dma = c->dma;
+  s->tx_stream = c->tx_stream;
+  s->channel = c->channel;
+  (void)ringbuf_init(&s->txq, c->tx_buf, c->tx_size);
+  (void)ringbuf_init(&s->rxq, c->rx_buf, c->rx_size);
+  s->tx_inflight = 0;
+  s->tx_errors = s->rx_overruns = 0;
+  s->panic = false;
+
+  RCC->AHB1ENR |= RCC_AHB1ENR_DMA1EN; /* the USART2 TX stream is on DMA1 */
+  (void)RCC->AHB1ENR;
+  s->usart->CR3 |= USART_CR3_DMAT;
+  s->usart->CR1 |= USART_CR1_RXNEIE;
+  nvic_enable(c->tx_dma_irq, c->irq_priority);
+  nvic_enable(c->usart_irq, c->irq_priority);
+}
+
+size_t serial_write(serial_t *s, const void *data, size_t n) {
+  if (s->panic) {
+    uart_write(s->usart, (const char *)data, n);
+    return n;
+  }
+  const uint32_t pm = irq_save();
+  const uint32_t w = ringbuf_write(&s->txq, (const uint8_t *)data, (uint32_t)n);
+  tx_kick(s);
+  irq_restore(pm);
+  return w;
+}
+
+void serial_tx_dma_isr(serial_t *s) {
+  const unsigned shift = dma_flag_shift(s->tx_stream);
+  const uint32_t flags = (*flag_reg(s->dma, s->tx_stream, false) >> shift) & DMA_ALL_FLAGS;
+  *flag_reg(s->dma, s->tx_stream, true) = flags << shift;
+  if (flags & (DMA_TEIF | DMA_TCIF)) {
+    if (flags & DMA_TEIF) s->tx_errors = s->tx_errors + 1u; /* drop the run, don't retry forever */
+    ringbuf_consume(&s->txq, s->tx_inflight);
+    s->tx_inflight = 0;
+  }
+  tx_kick(s);
+}
+
+void serial_usart_isr(serial_t *s) {
+  const uint32_t sr = s->usart->SR;
+  if (sr & (USART_SR_RXNE | USART_SR_ORE)) {
+    const uint8_t b = (uint8_t)s->usart->DR; /* reading SR then DR also clears ORE */
+    if (sr & USART_SR_ORE) s->rx_overruns = s->rx_overruns + 1u;
+    (void)ringbuf_write(&s->rxq, &b, 1); /* full: counted in rxq.dropped */
+  }
+}
+
+uint32_t serial_tx_pending(const serial_t *s) { return ringbuf_used(&s->txq); }
+
+size_t serial_read(serial_t *s, void *out, size_t max) {
+  return ringbuf_read(&s->rxq, (uint8_t *)out, (uint32_t)max);
+}
+
+void serial_panic(serial_t *s) {
+  if (s->panic) return;
+  stream_stop(s->dma, s->tx_stream);
+  s->panic = true;
+  if (s->tx_inflight != 0) {
+    /* Whatever the stream did not get to is still in the ring: account for what it sent. */
+    const uint32_t left = s->dma->S[s->tx_stream].NDTR;
+    ringbuf_consume(&s->txq, s->tx_inflight - (left <= s->tx_inflight ? left : 0u));
+    s->tx_inflight = 0;
+  }
+  uint8_t buf[32];
+  uint32_t n;
+  while ((n = ringbuf_read(&s->txq, buf, sizeof buf)) > 0) uart_write(s->usart, (const char *)buf, n);
+  uart_flush(s->usart);
+}

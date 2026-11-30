@@ -7,11 +7,10 @@ Run from the repository root after building the firmware (build/fw):
 Expected text must not contain "=" (Renode's keyword layer reads it as a named argument)
 or two spaces in a row (Robot's argument separator): use " +" in regexes or ${SPACE*2}.
 
+*** Settings ***
+Resource            common.resource
+
 *** Variables ***
-${ELF}              ${CURDIR}/../../../build/fw/app/flight/flight.elf
-${BOARD}            ${CURDIR}/../quadrotor_f4.repl
-${MCU_ONLY}         ${CURDIR}/../quadrotor_f4_mcu.repl
-${UART}             sysbus.usart2
 ${IMU}              sysbus.spi1.spi1Cs.imu
 ${F}                (-?[0-9]+\\.[0-9]+)
 ${IMU_LINE}         imu +gyro ${F} ${F} ${F} dps +accel ${F} ${F} ${F} g +temp ${F} C +reads ([0-9]+) errors ([0-9]+)
@@ -23,10 +22,7 @@ ${ACCEL_LSB}        0.000488
 *** Keywords ***
 Boot
     [Arguments]                 ${platform}=${BOARD}
-    Execute Command             mach create "quadrotor"
-    Execute Command             machine LoadPlatformDescription @${platform}
-    Execute Command             sysbus LoadELF @${ELF}
-    Create Terminal Tester      ${UART}    defaultPauseEmulation=true
+    Boot Board                  ${FLIGHT_ELF}    ${platform}
 
 Inject
     [Arguments]                 ${gx}    ${gy}    ${gz}    ${ax}    ${ay}    ${az}    ${temp}

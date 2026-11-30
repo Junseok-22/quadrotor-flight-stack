@@ -4,6 +4,7 @@
  *   rate      1000 Hz  rate PID + mixer             (priority 6)
  *   attitude   250 Hz  quaternion attitude P        (priority 5)
  *   position    50 Hz  position P / velocity PI     (priority 4)
+ *   baro        25 Hz  barometer read + altitude     (priority 3)
  * They pass data through single-slot mailboxes (a length-1 queue written with
  * xQueueOverwrite and read with xQueuePeek): a loop always sees the latest output of the
  * slower loop above it and never blocks on it. Each iteration's release, start and end
@@ -12,9 +13,16 @@
 #include <stdint.h>
 
 #include "loop_stats.h"
+#include "lps25hb.h"
 #include "lsm6dso.h"
 
-typedef enum { LOOP_RATE, LOOP_ATTITUDE, LOOP_POSITION, LOOP_COUNT } loop_id_t;
+typedef enum { LOOP_RATE, LOOP_ATTITUDE, LOOP_POSITION, LOOP_BARO, LOOP_COUNT } loop_id_t;
+
+typedef struct {
+  lps25hb_sample_t s;
+  float altitude_m; /* above the reference pressure (the first reading, or the last zero) */
+  float p0_pa;
+} baro_out_t;
 
 typedef struct {
   const char *name;
@@ -24,11 +32,14 @@ typedef struct {
 
 const loop_info_t *flight_loop_info(loop_id_t id);
 /* imu: a configured LSM6DSO the rate loop reads every iteration, or NULL to run without
- * one (gyro reads as zero). Attitude and position still use a synthetic hover state
- * until the estimator exists. */
-void flight_loops_start(lsm6dso_t *imu);
-/* Latest IMU sample (body frame); false if there is none. */
+ * one (gyro reads as zero). baro: a configured LPS25HB, or NULL. Attitude and position
+ * still use a synthetic hover state until the estimator exists. */
+void flight_loops_start(lsm6dso_t *imu, lps25hb_t *baro);
+/* Latest sensor outputs; false if there are none yet. */
 bool flight_loops_imu_sample(lsm6dso_sample_t *out);
+bool flight_loops_baro_sample(baro_out_t *out);
+/* Take the next barometer reading as altitude zero. */
+void flight_loops_baro_zero(void);
 /* Snapshot loop id's timing window and start a new one (short critical section). */
 void flight_loops_take_stats(loop_id_t id, loop_report_t *r);
 

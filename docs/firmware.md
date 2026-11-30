@@ -7,19 +7,23 @@ Current state:
   - board bring-up: clock tree, time base, console with a heap-free printf, fault reporting
   - FreeRTOS running the rate, attitude and position loops at 1 kHz, 250 Hz and 50 Hz, with timing instrumentation
   - the LSM6DSO IMU over SPI: my own driver, with the rate loop reading its gyro every millisecond
-- **Next:** the I2C barometer driver, and a bridge that feeds the C++ simulator's sensor data into the emulated board. Until the estimator exists, the attitude and position loops run on a synthetic hovering state.
+  - the LPS25HB barometer over I2C, read at 25 Hz, with altitude from the ISA model
+  - a buffered console (DMA transmit, interrupt receive) with a command shell
+- **Next:** a bridge that feeds the C++ simulator's sensor data into the emulated board. Until the estimator exists, the attitude and position loops run on a synthetic hovering state.
 
 ## Layout
 | Dir | Contents |
 |---|---|
-| [`bsp/stm32f407/`](../firmware/bsp/stm32f407/) | Register map, startup and vector table, clock tree, GPIO, UART, SysTick and DWT time base, board pinout, linker script |
-| [`sys/`](../firmware/sys/) | Console (`console_printf`) and the fault reporter |
+| [`bsp/stm32f407/`](../firmware/bsp/stm32f407/) | Register map, startup and vector table, clock tree, GPIO, UART and buffered serial (DMA), SPI, I2C, SysTick and DWT time base, board pinout, linker script |
+| [`sys/`](../firmware/sys/) | Console (`console_printf`, `console_read`) and the fault reporter |
+| [`lib/ringbuf/`](../firmware/lib/ringbuf/) | Lock-free single-producer/single-consumer byte ring. Also unit-tested on the host. |
 | [`lib/fmt/`](../firmware/lib/fmt/) | `qr_fmt`, the heap-free printf. Also built and unit-tested on the host. |
 | [`rtos/`](../firmware/rtos/) | `FreeRTOSConfig.h` and the kernel hooks |
 | [`lib/loopstats/`](../firmware/lib/loopstats/) | Loop timing statistics (jitter, latency, execution time). Also unit-tested on the host. |
 | [`app/blinky/`](../firmware/app/blinky/) | Bring-up app: boot banner, heartbeat LED, timing check, fault demo |
-| [`app/flight/`](../firmware/app/flight/) | Flight firmware: the three control loops as FreeRTOS tasks, plus telemetry |
+| [`app/flight/`](../firmware/app/flight/) | Flight firmware: the control loops and the barometer loop as FreeRTOS tasks, telemetry, and the command shell |
 | [`drivers/lsm6dso/`](../firmware/drivers/lsm6dso/) | LSM6DSO IMU driver. Portable, and unit-tested on the host against a fake device. |
+| [`drivers/lps25hb/`](../firmware/drivers/lps25hb/) | LPS25HB barometer driver. Portable, and unit-tested on the host against a fake device. |
 | [`third_party/FreeRTOS-Kernel/`](https://github.com/FreeRTOS/FreeRTOS-Kernel) | FreeRTOS V11.3.3, MIT license (git submodule) |
 | [`renode/`](../firmware/renode/) | Board description, interactive script, and Robot Framework tests |
 | [`../control/`](../control/) | The flight controllers, cross-compiled from the same sources the simulator runs |
@@ -56,7 +60,7 @@ Before switching, the firmware sets 5 flash wait states and voltage scale 1. Eac
 CCM is zero-wait-state and DMA can't reach it, which suits a stack. The firmware is built `-Os -g` with `-Wall -Wextra -Wconversion -Wdouble-promotion -Werror`.
 
 ## Console and `qr_fmt`
-`console_printf` formats with [qr_fmt](../firmware/lib/fmt/qr_fmt.h) and writes to USART2 (PA2/PA3, 115200 8N1, polled for now). Newlib's printf was ruled out for three reasons:
+`console_printf` formats with [qr_fmt](../firmware/lib/fmt/qr_fmt.h) and writes to USART2 (PA2/PA3, 115200 8N1) through the buffered serial driver (see [below](#console-dma-transmit-interrupt-receive-and-a-shell)). Newlib's printf was ruled out for three reasons:
 - it allocates its stdio buffers with `malloc` on first use
 - it isn't reentrant under an RTOS without extra hooks
 - `%f` needs `-u _printf_float` and the double-precision soft-float library
@@ -106,8 +110,10 @@ cfsr 0x00010000  hfsr 0x40000000  FORCED UNDEFINSTR
 | `rate` | 1000 Hz | 6 | 512 | IMU read over SPI, then rate PID + mixer (`qr_ctrl_rate_step`) |
 | `attitude` | 250 Hz | 5 | 384 | quaternion attitude P with tilt priority, collective thrust |
 | `position` | 50 Hz | 4 | 512 | position P / velocity PI → force and attitude setpoint |
-| `stress` | 100 Hz | 2 | 128 | off unless the button turns it on (see below) |
-| `telemetry` | 1 Hz | 1 | 768 | timing report, CPU load, stack headroom |
+| `baro` | 25 Hz | 3 | 384 | barometer read over I2C, altitude |
+| `stress` | 100 Hz | 2 | 128 | off unless the button or the shell turns it on (see below) |
+| `telemetry` | 1 Hz | 1 | 768 | timing report, sensor readings, CPU load, stack headroom |
+| `cli` | polls every 10 ms | 1 | 512 | command shell on the console |
 
 **Configuration** ([FreeRTOSConfig.h](../firmware/rtos/FreeRTOSConfig.h)):
 - **Memory:** static allocation only; dynamic allocation is off, so there's no FreeRTOS heap.
@@ -153,11 +159,12 @@ stack free  telemetry 575  IDLE 107  rate 391  attitude 239  stress 98  position
 ### Results (60 s in Renode)
 | Loop | Iterations | Jitter RMS / max | Release latency mean / max | Exec mean / max | Misses |
 |---|---|---|---|---|---|
-| rate, 1 kHz | 60,000 | **0.41 / 1.25 µs** | **1.71 / 2.76 µs** | 10.7 / 10.8 µs | 0 |
-| attitude, 250 Hz | 15,000 | 0.38 / 0.88 µs | 15.1 / 15.9 µs | 8.0 / 8.3 µs | 0 |
-| position, 50 Hz | 3,000 | 0.16 / 0.62 µs | 26.0 / 26.4 µs | 7.9 / 8.1 µs | 0 |
+| rate, 1 kHz | 60,000 | **0.53 / 1.88 µs** | **1.74 / 3.38 µs** | 10.7 / 10.8 µs | 0 |
+| attitude, 250 Hz | 15,000 | 0.69 / 1.50 µs | 15.2 / 16.4 µs | 8.0 / 8.3 µs | 0 |
+| position, 50 Hz | 3,000 | 0.34 / 1.00 µs | 26.4 / 27.0 µs | 7.9 / 8.1 µs | 0 |
+| baro, 25 Hz | 1,500 | 0.28 / 1.00 µs | 36.9 / 37.5 µs | 44.9 / 52.3 µs | 0 |
 
-All 60,000 IMU reads succeeded. CPU is 98.3% idle. Every task keeps at least 62% of its stack unused; the tightest is `attitude`, with 239 of 384 words free.
+All 60,000 IMU reads and 1,500 barometer reads succeeded. CPU is 98.1% idle. Every task keeps at least 62% of its stack unused; the tightest is `attitude`, with 239 of 384 words free.
 
 **Reading the latency numbers:**
 - **Release latency stacks up down the priority order.** Every tick that releases the attitude loop also releases the rate loop, which runs first. So attitude latency ≈ rate execution + rate latency + a context switch, and position waits for both.
@@ -225,6 +232,62 @@ The [SPI driver](../firmware/bsp/stm32f407/spi.c) is a polled master. It runs mo
 
 **In Renode** the board file attaches Renode's `LSM6DSO_IMU` model to SPI1 through an `SPIMultiplexer`, driven by PE3. The model drops one bit the silicon keeps: `CTRL3_C.BDU`. The driver's read-back verification caught this on the first boot. Rather than weaken the check, [quadrotor_f4.repl](../firmware/renode/quadrotor_f4.repl) adds two documented register hooks that keep the bit, so the firmware stays exactly what would run on hardware.
 
+## Barometer: LPS25HB over I2C
+The barometer is an ST LPS25HB on I2C1, wired to the Discovery's I2C1 pins: PB6 SCL and PB9 SDA, open drain, at 400 kHz. Before handing the pins to the peripheral, the board code checks whether SDA is held low, which happens when the MCU reset in the middle of a transfer and a sensor is still driving the bus. If it is, the code clocks SCL up to nine times as a GPIO so the sensor can finish its byte and release the line.
+
+**The [I2C driver](../firmware/bsp/stm32f407/i2c.c)** is a polled master for the F4's I2C peripheral. That peripheral needs particular ACK/POS/STOP sequences to end a read, and the driver follows RM0090 §27.3.3 for reads of 1, 2 and more than 2 bytes, with the timing-critical steps done with interrupts off. A NACK, bus error, lost arbitration or timeout ends the transfer with a STOP and an error code, and every wait is bounded.
+
+**[The driver](../firmware/drivers/lps25hb/lps25hb.h)** follows the IMU driver's discipline:
+
+| Step | What it does |
+|---|---|
+| Identify | reads `WHO_AM_I` and refuses anything but `0xBD`, before writing anything |
+| Reset | sets `SWRESET` and polls, with a bound, until it clears |
+| Configure | 25 Hz continuous with block data update; internal averaging of 32 pressure and 16 temperature samples (`RES_CONF` = 0x05, the setting ST's AN4672 gives for 25 Hz; the reset default is too slow for that rate) |
+| Verify | reads both configuration registers back. On a mismatch it records the register and both values, and the firmware prints them at boot. |
+| Read | one 6-byte burst from `STATUS_REG`: new-data flags, 24-bit two's-complement pressure (4096 LSB per hPa), temperature (480 LSB per °C, +42.5 °C) |
+
+The burst sets bit 7 of the sub-address. That's this sensor's I2C auto-increment flag: without it the chip would return `STATUS_REG` six times. The fake device in the [host tests](../firmware/drivers/lps25hb/test/test_lps25hb.cpp) enforces this.
+
+**Altitude** is computed from the ISA troposphere model, the same one the simulator's barometer uses: `h = 44330.77 (1 − (p/p0)^0.190263)`. The reference `p0` is the first reading after boot, or the next one after the shell's `baro zero` command.
+
+## Console: DMA transmit, interrupt receive and a shell
+[serial.c](../firmware/bsp/stm32f407/serial.c) buffers both directions of USART2 through [ringbuf](../firmware/lib/ringbuf/ringbuf.h): a lock-free single-producer/single-consumer ring with free-running indices. Its host tests include two threads moving 2 million bytes through a 64-byte ring with no lock, checking every byte.
+
+- **Transmit.** `console_printf` formats a whole line on the stack, expands `\n` to `\r\n`, and copies it into a 2 KB ring in one short interrupts-off section, then returns. DMA1 stream 6 sends the ring's longest contiguous run straight from the buffer, and its transfer-complete interrupt starts the next run. As a result:
+  - no task ever waits for the UART
+  - lines from different tasks never interleave, because writes are all-or-nothing
+  - a full ring drops the line and counts it
+- **Interrupt priority.** The DMA interrupt runs at NVIC priority 4. That's above FreeRTOS's masking level, so output keeps flowing even while the kernel has interrupts masked. That's safe because the handler never calls the kernel.
+- **Faults.** A fault or a failed assert switches the console to polled output, after first sending whatever was still queued, so the last lines before a crash aren't lost.
+- **Receive.** The USART receive interrupt pushes each byte into a 256-byte ring, and overruns and drops are counted. Circular-mode DMA would suit a fast stream on the silicon, but Renode's DMA model has no circular mode and drops the bytes that arrive at the wrap (see the notes below). A console doesn't need it.
+
+**The shell** ([cli.c](../firmware/app/flight/cli.c)) is a low-priority task that reads the receive ring every 10 ms, echoes, supports backspace, and caps lines at 63 characters. Its commands:
+
+| Command | Does |
+|---|---|
+| `help` | lists the commands |
+| `version` | firmware and FreeRTOS versions |
+| `stats` | console counters (dropped, truncated, DMA errors, receive overruns and drops) and sensor-bus read/error counts |
+| `sensors` | the latest IMU and barometer readings |
+| `baro zero` | takes the next barometer reading as altitude zero |
+| `stress on` / `stress off` | the interrupt-latency disturbance from [Checking the instrument](#checking-the-instrument) |
+| `flood N` | prints N lines as fast as possible and reports how many bytes the ring dropped |
+| `reset` | software reset through `SCB_AIRCR.SYSRESETREQ` |
+
+## Where Renode differs from the silicon
+The tests found each of these gaps. The firmware is written for the silicon, and the workarounds live in the emulation layer, in [quadrotor_f4.repl](../firmware/renode/quadrotor_f4.repl) and [common.resource](../firmware/renode/tests/common.resource), except where noted.
+
+| Gap | Found by | Handling |
+|---|---|---|
+| The LSM6DSO model drops `CTRL3_C.BDU` | the IMU driver's read-back check | register hooks in the board file keep the bit |
+| The LPS25HB model drops `RES_CONF.AVGT` | the barometer driver's read-back check (it reported `0x10 read 0x01 after writing 0x05`) | register hooks keep the field |
+| The STM32 DMA model ignores circular mode. Streams that wait for peripheral requests stop at the end of the buffer with no transfer-complete, and drop the bytes that arrive then. | console tests: the shell went deaf after 256 bytes of input | receive uses the interrupt instead of DMA (a firmware change, but also the simpler design for a console) |
+| Peripherals sync with the CPU once per quantum, and the I2C model acts at those sync points. With the default quantum, the timer interrupts of a CPU busy on an I2C transfer arrived up to 147 µs late, and I2C reads looked 7× slower than they are. | the 60 s timing run: rate-loop latency 147 µs instead of 3 µs | a 10 µs quantum in every test and in the interactive script (about 2% slower). Confirmed as the emulator, not the firmware: the spikes disappear with a finer quantum, or with no I2C traffic, and persist with every interrupt-masking section removed; a plain 340 µs register-polling loop doesn't cause them. |
+| SPI transfers and I2C bus bits take no emulated time | — | documented: on silicon the IMU read is ~23 µs and the barometer read ~225 µs |
+| The RCC model doesn't set the software-reset flag | the reset test | the test checks the reboot, not the reported cause |
+| A reset request needs a `reset` macro to reload the image | the reset test | defined when the board boots |
+
 ## The emulated board
 [quadrotor_f4.repl](../firmware/renode/quadrotor_f4.repl) builds on Renode's stock STM32F4 description. It adds what the real part and this firmware need:
 
@@ -234,7 +297,8 @@ The [SPI driver](../firmware/bsp/stm32f407/spi.c) is a polled master. It runs mo
 | SysTick at 168 MHz | The stock model clocks SysTick at 72 MHz whatever the firmware configures, so a 1 ms tick would really be 2.3 ms. |
 | DWT cycle counter at 168 MHz | Missing from the stock model. It's needed for loop-timing and jitter measurements. |
 | Four user LEDs (PD12–15), user button (PA0) | Discovery board I/O, used by the tests |
-| LSM6DSO IMU on SPI1, chip select on PE3, INT1 on PE0 | The sensor the flight firmware reads (see above). [quadrotor_f4_mcu.repl](../firmware/renode/quadrotor_f4_mcu.repl) is the same board without it, for the missing-IMU test. |
+| LSM6DSO IMU on SPI1, chip select on PE3, INT1 on PE0 | The IMU the flight firmware reads (see above) |
+| LPS25HB barometer on I2C1 at `0x5C` | The barometer (see above). [quadrotor_f4_mcu.repl](../firmware/renode/quadrotor_f4_mcu.repl) is the same board without either sensor, for the missing-sensor tests. |
 
 Renode models the RCC handshakes, so the HSE and PLL start-up path runs as it would on hardware.
 
@@ -252,8 +316,8 @@ Renode models the RCC handshakes, so the HSE and PLL start-up path runs as it wo
 
 | Test | Checks |
 |---|---|
-| Scheduler start | controller benchmark line; `FreeRTOS V11.3.3, tick 1000 Hz` with the three loops |
-| Loop timing | each loop's iteration count is within 1 of its rate; jitter max < 5 µs; release latency max < 5 / 25 / 40 µs (rate / attitude / position); no misses |
+| Scheduler start | controller benchmark line; `FreeRTOS V11.3.3, tick 1000 Hz` with the four loops |
+| Loop timing | each loop's iteration count is within 1 of its rate; jitter max < 5 µs; release latency max < 5 / 25 / 40 / 60 µs (rate / attitude / position / baro); no misses |
 | Headroom | idle > 90%; every task has at least 64 words of stack left |
 | Injected critical section | with the stress task on, rate latency max and jitter max both land between 25 and 40 µs, with no misses |
 
@@ -265,6 +329,27 @@ Renode models the RCC handshakes, so the HSE and PLL start-up path runs as it wo
 | Read injected values | two sets of gyro, accelerometer and temperature values, including negative and near-full-scale ones; the firmware's readings must match to within 1 LSB + 0.1%, with no read errors |
 | Full-scale saturation | 2500 / −3000 dps and ±20 g read as ±2293.7 dps and ±15.99 g, never a wrapped sign |
 | Missing IMU | the board without the sensor: `init failed: wrong WHO_AM_I (0x00)`, and the loops keep running with no misses |
+
+[baro.robot](../firmware/renode/tests/baro.robot) checks the barometer path:
+
+| Test | Checks |
+|---|---|
+| Identify and configure | the boot line (`WHO_AM_I 0xbd`, I2C at 400 kHz, 25 Hz, 32/16 averaging) |
+| Read injected values | 1013.25 hPa / 21.5 °C, then a cold low-pressure 987.4 hPa / −12.75 °C, each within 0.01; the altitude change of 217.44 m that ISA gives for that drop, within 5 cm |
+| Altitude changes | a 1.2 hPa drop reads as +10.0 m, and the shell's `baro zero` re-references it to 0 |
+| Missing barometer | the board without it: `init failed: bus error / no acknowledge`, and the loops keep running with no misses |
+
+[console.robot](../firmware/renode/tests/console.robot) checks the console and shell:
+
+| Test | Checks |
+|---|---|
+| Commands | `version`, `help`, `sensors`, and an unknown command answered with a hint |
+| Receive past the ring | 41 commands (~450 bytes, nearly twice the receive ring) each answered |
+| Overlong line | an 80-character line is refused with `line too long (max 63 characters)`, and the shell keeps working |
+| Output under load | `flood 3000`: 150 kB, 73 times the transmit ring, queued while the telemetry task also prints. The first, middle and last lines arrive, and 0 bytes are dropped. |
+| Software reset | `reset` reboots the board: the banner and scheduler come back |
+
+All five suites boot through [common.resource](../firmware/renode/tests/common.resource), which sets the 10 µs quantum and the reset macro.
 
 ## Build and run
 ```bash

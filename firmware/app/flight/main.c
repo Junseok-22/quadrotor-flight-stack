@@ -11,7 +11,9 @@
 #include <string.h>
 
 #include "FreeRTOS.h"
+#include "app.h"
 #include "bsp.h"
+#include "cli.h"
 #include "console.h"
 #include "flight_loops.h"
 #include "lsm6dso.h"
@@ -27,7 +29,7 @@
 
 #define TELEM_STACK 768u
 #define STRESS_STACK 128u
-#define MAX_TASKS 8u
+#define MAX_TASKS 12u
 #define STRESS_LEAD_US 20u /* critical section starts this long before a tick ... */
 #define STRESS_HOLD_US 50u /* ... and lasts this long, so the tick is ~30 us late */
 
@@ -35,7 +37,44 @@ static StaticTask_t s_telem_tcb, s_stress_tcb;
 static StackType_t s_telem_stack[TELEM_STACK], s_stress_stack[STRESS_STACK];
 static volatile bool s_stress;
 static lsm6dso_t s_imu;
-static bool s_imu_ok;
+static lps25hb_t s_baro;
+static bool s_imu_ok, s_baro_ok;
+
+void app_set_stress(bool on) { s_stress = on; }
+bool app_stress(void) { return s_stress; }
+
+void app_print_sensors(void) {
+  lsm6dso_sample_t imu;
+  if (s_imu_ok && flight_loops_imu_sample(&imu)) {
+    const float r2d = 57.29577951f, g0 = 9.80665f;
+    console_printf("imu  gyro %.2f %.2f %.2f dps  accel %.3f %.3f %.3f g  temp %.1f C  reads %" PRIu32
+                   " errors %" PRIu32 "\n",
+                   (double)(imu.gyro[0] * r2d), (double)(imu.gyro[1] * r2d), (double)(imu.gyro[2] * r2d),
+                   (double)(imu.accel[0] / g0), (double)(imu.accel[1] / g0), (double)(imu.accel[2] / g0),
+                   (double)imu.temp_c, s_imu.reads, s_imu.errors);
+  } else if (!s_imu_ok) {
+    console_puts("imu  offline\n");
+  }
+  baro_out_t b;
+  if (s_baro_ok && flight_loops_baro_sample(&b)) {
+    console_printf("baro  pressure %.2f hPa  temp %.2f C  alt %.2f m  reads %" PRIu32 " errors %" PRIu32 "\n",
+                   (double)(b.s.pressure_pa / 100.0f), (double)b.s.temp_c, (double)b.altitude_m,
+                   s_baro.reads, s_baro.errors);
+  } else if (!s_baro_ok) {
+    console_puts("baro  offline\n");
+  }
+}
+
+void app_print_stats(void) {
+  console_stats_t c;
+  console_get_stats(&c);
+  console_printf("console: dropped %" PRIu32 " B, truncated %" PRIu32 ", dma errors %" PRIu32
+                 ", rx overruns %" PRIu32 ", rx dropped %" PRIu32 "\n",
+                 c.dropped_bytes, c.truncated, c.tx_errors, c.rx_overruns, c.rx_dropped);
+  console_printf("sensors: imu reads %" PRIu32 " errors %" PRIu32 ", baro reads %" PRIu32 " errors %" PRIu32
+                 "; uptime %" PRIu32 " ms\n",
+                 s_imu.reads, s_imu.errors, s_baro.reads, s_baro.errors, systime_ms());
+}
 
 /* Cycles per call of each controller step, averaged over 200 calls, measured at boot. */
 static void benchmark_controllers(void) {
@@ -156,17 +195,7 @@ static void telemetry_task(void *arg) {
                      (unsigned)STRESS_HOLD_US);
     }
     for (int i = 0; i < LOOP_COUNT; ++i) print_loop((loop_id_t)i, &r[i], cyc_per_us);
-    lsm6dso_sample_t imu;
-    if (s_imu_ok && flight_loops_imu_sample(&imu)) {
-      const float r2d = 57.29577951f, g0 = 9.80665f;
-      console_printf("imu  gyro %.2f %.2f %.2f dps  accel %.3f %.3f %.3f g  temp %.1f C  reads %" PRIu32
-                     " errors %" PRIu32 "\n",
-                     (double)(imu.gyro[0] * r2d), (double)(imu.gyro[1] * r2d), (double)(imu.gyro[2] * r2d),
-                     (double)(imu.accel[0] / g0), (double)(imu.accel[1] / g0), (double)(imu.accel[2] / g0),
-                     (double)imu.temp_c, s_imu.reads, s_imu.errors);
-    } else if (!s_imu_ok) {
-      console_puts("imu  offline\n");
-    }
+    app_print_sensors();
     print_cpu_and_stacks();
     bsp_led_toggle(LED_GREEN);
   }
@@ -199,7 +228,22 @@ int main(void) {
     console_printf("imu: init failed: %s (WHO_AM_I 0x%02x); flying without gyro\n",
                    lsm6dso_strerror(imu_err), who);
   }
-  flight_loops_start(s_imu_ok ? &s_imu : 0);
+  const uint32_t i2c_hz = bsp_baro_init();
+  const lps25hb_err_t baro_err = lps25hb_init(&s_baro, bsp_baro_transfer, 0, LPS25HB_ADDR_SA0_LOW, &who);
+  s_baro_ok = baro_err == LPS25HB_OK;
+  if (s_baro_ok) {
+    console_printf("baro: LPS25HB (WHO_AM_I 0x%02x) on I2C1 at %" PRIu32 " kHz: 25 Hz, averaging 32 P / 16 T\n",
+                   who, i2c_hz / 1000u);
+  } else {
+    console_printf("baro: init failed: %s; flying without barometer\n", lps25hb_strerror(baro_err));
+    if (baro_err == LPS25HB_E_VERIFY) {
+      console_printf("baro: register 0x%02x read 0x%02x after writing 0x%02x\n", s_baro.verify_reg,
+                     s_baro.verify_read, s_baro.verify_wrote);
+    }
+  }
+
+  flight_loops_start(s_imu_ok ? &s_imu : 0, s_baro_ok ? &s_baro : 0);
+  cli_start();
   xTaskCreateStatic(telemetry_task, "telemetry", TELEM_STACK, 0, 1, s_telem_stack, &s_telem_tcb);
   xTaskCreateStatic(stress_task, "stress", STRESS_STACK, 0, 2, s_stress_stack, &s_stress_tcb);
   console_printf("rtos: FreeRTOS %s, tick %u Hz, loops", tskKERNEL_VERSION_NUMBER,

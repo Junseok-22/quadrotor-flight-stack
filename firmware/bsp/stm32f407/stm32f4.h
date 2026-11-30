@@ -33,6 +33,8 @@ typedef struct {
 #define RCC_CFGR_SWS_PLL (2u << 2)
 #define RCC_CSR_RMVF (1u << 24)
 
+#define RCC_AHB1ENR_DMA1EN (1u << 21)
+#define RCC_APB1ENR_I2C1EN (1u << 21)
 #define RCC_AHB1ENR_GPIOAEN (1u << 0)
 #define RCC_AHB1ENR_GPIODEN (1u << 3)
 #define RCC_APB1ENR_USART2EN (1u << 17)
@@ -63,11 +65,16 @@ typedef struct {
 typedef struct {
   IO SR, DR, BRR, CR1, CR2, CR3, GTPR;
 } usart_t;
+#define USART_SR_ORE (1u << 3)
+#define USART_SR_RXNE (1u << 5)
 #define USART_SR_TC (1u << 6)
 #define USART_SR_TXE (1u << 7)
 #define USART_CR1_RE (1u << 2)
+#define USART_CR1_RXNEIE (1u << 5)
 #define USART_CR1_TE (1u << 3)
 #define USART_CR1_UE (1u << 13)
+#define USART_CR3_DMAR (1u << 6)
+#define USART_CR3_DMAT (1u << 7)
 
 /* ---- SPI (RM0090 §28.5) ---- */
 typedef struct {
@@ -85,6 +92,51 @@ typedef struct {
 #define SPI_SR_MODF (1u << 5)
 #define SPI_SR_OVR (1u << 6)
 #define SPI_SR_BSY (1u << 7)
+
+/* ---- I2C (RM0090 §27.6) ---- */
+typedef struct {
+  IO CR1, CR2, OAR1, OAR2, DR, SR1, SR2, CCR, TRISE, FLTR;
+} i2c_t;
+#define I2C_CR1_PE (1u << 0)
+#define I2C_CR1_START (1u << 8)
+#define I2C_CR1_STOP (1u << 9)
+#define I2C_CR1_ACK (1u << 10)
+#define I2C_CR1_POS (1u << 11)
+#define I2C_CR1_SWRST (1u << 15)
+#define I2C_SR1_SB (1u << 0)
+#define I2C_SR1_ADDR (1u << 1)
+#define I2C_SR1_BTF (1u << 2)
+#define I2C_SR1_RXNE (1u << 6)
+#define I2C_SR1_TXE (1u << 7)
+#define I2C_SR1_BERR (1u << 8)
+#define I2C_SR1_ARLO (1u << 9)
+#define I2C_SR1_AF (1u << 10)
+#define I2C_SR2_BUSY (1u << 1)
+#define I2C_CCR_FS (1u << 15)
+
+/* ---- DMA (RM0090 §10.5) ---- */
+typedef struct {
+  IO CR, NDTR, PAR, M0AR, M1AR, FCR;
+} dma_stream_t;
+typedef struct {
+  IO LISR, HISR, LIFCR, HIFCR;
+  dma_stream_t S[8];
+} dma_t;
+#define DMA_SxCR_EN (1u << 0)
+#define DMA_SxCR_TEIE (1u << 2)
+#define DMA_SxCR_TCIE (1u << 4)
+#define DMA_SxCR_DIR_M2P (1u << 6)
+#define DMA_SxCR_CIRC (1u << 8)
+#define DMA_SxCR_MINC (1u << 10)
+#define DMA_SxCR_CHSEL_Pos 25u
+/* Bit offset of stream n's flags within LISR/HISR (streams 0-3 / 4-7). */
+static inline unsigned dma_flag_shift(unsigned n) {
+  static const unsigned char shift[4] = {0u, 6u, 16u, 22u};
+  return shift[n & 3u];
+}
+#define DMA_TCIF (1u << 5)
+#define DMA_TEIF (1u << 3)
+#define DMA_ALL_FLAGS 0x3Du
 
 /* ---- Cortex-M4 system control ---- */
 typedef struct {
@@ -106,6 +158,11 @@ typedef struct {
 #define DWT_CTRL_CYCCNTENA (1u << 0)
 
 #define SCB_CPACR (*(IO *)0xE000ED88u)   /* coprocessor access (FPU enable) */
+#define NVIC_ISER ((IO *)0xE000E100u)     /* interrupt set-enable, 32 IRQs per word */
+#define NVIC_ICER ((IO *)0xE000E180u)
+#define NVIC_IPR ((volatile uint8_t *)0xE000E400u) /* one priority byte per IRQ */
+#define SCB_AIRCR_VECTKEY (0x05FAu << 16)
+#define SCB_AIRCR_SYSRESETREQ (1u << 2)
 #define DEMCR (*(IO *)0xE000EDFCu)       /* debug exception and monitor control */
 #define DEMCR_TRCENA (1u << 24)
 
@@ -115,7 +172,10 @@ typedef struct {
 #define PWR ((pwr_t *)0x40007000u)
 #define GPIOA ((gpio_t *)0x40020000u)
 #define GPIOD ((gpio_t *)0x40020C00u)
+#define GPIOB ((gpio_t *)0x40020400u)
 #define GPIOE ((gpio_t *)0x40021000u)
+#define I2C1 ((i2c_t *)0x40005400u)
+#define DMA1 ((dma_t *)0x40026000u)
 #define SPI1 ((spi_t *)0x40013000u)
 #define USART2 ((usart_t *)0x40004400u)
 #define SYSTICK ((systick_t *)0xE000E010u)
@@ -133,6 +193,10 @@ _Static_assert(offsetof(gpio_t, BSRR) == 0x18, "GPIO_BSRR");
 _Static_assert(offsetof(gpio_t, AFR) == 0x20, "GPIO_AFRL");
 _Static_assert(offsetof(usart_t, BRR) == 0x08, "USART_BRR");
 _Static_assert(offsetof(spi_t, DR) == 0x0C, "SPI_DR");
+_Static_assert(offsetof(i2c_t, SR1) == 0x14, "I2C_SR1");
+_Static_assert(offsetof(i2c_t, TRISE) == 0x20, "I2C_TRISE");
+_Static_assert(offsetof(dma_t, S) == 0x10, "DMA_S0CR");
+_Static_assert(offsetof(dma_t, S[6].NDTR) == 0x10 + 6 * 0x18 + 4, "DMA_S6NDTR");
 _Static_assert(offsetof(spi_t, I2SPR) == 0x20, "SPI_I2SPR");
 _Static_assert(offsetof(usart_t, CR1) == 0x0C, "USART_CR1");
 _Static_assert(offsetof(scb_t, VTOR) == 0x08, "SCB_VTOR");

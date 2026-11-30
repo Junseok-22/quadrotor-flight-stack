@@ -12,17 +12,20 @@
 #include "task.h"
 
 #define RATE_HZ 1000u
-#define ATT_TICKS 4u  /* 250 Hz */
-#define POS_TICKS 20u /* 50 Hz */
+#define ATT_TICKS 4u   /* 250 Hz */
+#define POS_TICKS 20u  /* 50 Hz */
+#define BARO_TICKS 40u /* 25 Hz, the sensor's output rate */
 #define GRAVITY 9.80665f
 #define RATE_STACK 512u /* words */
 #define ATT_STACK 384u
 #define POS_STACK 512u
+#define BARO_STACK 384u
 
 static const loop_info_t kInfo[LOOP_COUNT] = {
     {"rate", RATE_HZ, RATE_STACK},
     {"attitude", RATE_HZ / ATT_TICKS, ATT_STACK},
     {"position", RATE_HZ / POS_TICKS, POS_STACK},
+    {"baro", RATE_HZ / BARO_TICKS, BARO_STACK},
 };
 
 const loop_info_t *flight_loop_info(loop_id_t id) { return &kInfo[id]; }
@@ -43,6 +46,8 @@ typedef struct {
 } rate_out_t;
 
 static lsm6dso_t *s_imu;
+static lps25hb_t *s_baro;
+static volatile bool s_baro_zero;
 
 #define MAILBOX(name, type)        \
   static StaticQueue_t name##_ctl; \
@@ -53,13 +58,15 @@ MAILBOX(s_pos_box, pos_out_t);
 MAILBOX(s_att_box, att_out_t);
 MAILBOX(s_rate_box, rate_out_t);
 MAILBOX(s_imu_box, lsm6dso_sample_t);
+MAILBOX(s_baro_box, baro_out_t);
 
 /* The IMU is mounted with its axes on the body axes (x forward, y left, z up). */
 static void imu_to_body(lsm6dso_sample_t *s) { (void)s; }
 
 /* ---- Tasks ---- */
 static StaticTask_t s_tcb[LOOP_COUNT];
-static StackType_t s_rate_stack[RATE_STACK], s_att_stack[ATT_STACK], s_pos_stack[POS_STACK];
+static StackType_t s_rate_stack[RATE_STACK], s_att_stack[ATT_STACK], s_pos_stack[POS_STACK],
+    s_baro_stack[BARO_STACK];
 static loop_stats_t s_stats[LOOP_COUNT];
 
 /* Stand-in vehicle state until sensor data arrives: hovering at 10 m with a small
@@ -169,9 +176,33 @@ static void position_task(void *arg) {
   }
 }
 
-void flight_loops_start(lsm6dso_t *imu) {
+static void baro_task(void *arg) {
+  (void)arg;
+  float p0 = 0.0f;
+  TickType_t wake = xTaskGetTickCount();
+  for (;;) {
+    vTaskDelayUntil(&wake, BARO_TICKS);
+    const uint32_t start = systime_cycles(), release = systime_last_tick_cycles();
+
+    baro_out_t out;
+    if (s_baro && lps25hb_read(s_baro, &out.s) == LPS25HB_OK) {
+      if ((s_baro_zero || p0 <= 0.0f) && out.s.pressure_pa > 0.0f) {
+        p0 = out.s.pressure_pa;
+        s_baro_zero = false;
+      }
+      out.p0_pa = p0;
+      out.altitude_m = p0 > 0.0f ? lps25hb_altitude_m(out.s.pressure_pa, p0) : 0.0f;
+      (void)xQueueOverwrite(s_baro_box, &out);
+    }
+    record(LOOP_BARO, release, start);
+  }
+}
+
+void flight_loops_start(lsm6dso_t *imu, lps25hb_t *baro) {
   const uint32_t cycles_per_tick = bsp_clocks()->hclk_hz / RATE_HZ;
   s_imu = imu;
+  s_baro = baro;
+  s_baro_box = xQueueCreateStatic(1, sizeof(baro_out_t), s_baro_box_buf, &s_baro_box_ctl);
   s_imu_box = xQueueCreateStatic(1, sizeof(lsm6dso_sample_t), s_imu_box_buf, &s_imu_box_ctl);
   s_pos_box = xQueueCreateStatic(1, sizeof(pos_out_t), s_pos_box_buf, &s_pos_box_ctl);
   s_att_box = xQueueCreateStatic(1, sizeof(att_out_t), s_att_box_buf, &s_att_box_ctl);
@@ -190,10 +221,12 @@ void flight_loops_start(lsm6dso_t *imu) {
   loop_stats_init(&s_stats[LOOP_RATE], cycles_per_tick);
   loop_stats_init(&s_stats[LOOP_ATTITUDE], cycles_per_tick * ATT_TICKS);
   loop_stats_init(&s_stats[LOOP_POSITION], cycles_per_tick * POS_TICKS);
+  loop_stats_init(&s_stats[LOOP_BARO], cycles_per_tick * BARO_TICKS);
 
   xTaskCreateStatic(rate_task, "rate", RATE_STACK, 0, 6, s_rate_stack, &s_tcb[LOOP_RATE]);
   xTaskCreateStatic(attitude_task, "attitude", ATT_STACK, 0, 5, s_att_stack, &s_tcb[LOOP_ATTITUDE]);
   xTaskCreateStatic(position_task, "position", POS_STACK, 0, 4, s_pos_stack, &s_tcb[LOOP_POSITION]);
+  xTaskCreateStatic(baro_task, "baro", BARO_STACK, 0, 3, s_baro_stack, &s_tcb[LOOP_BARO]);
 }
 
 void flight_loops_take_stats(loop_id_t id, loop_report_t *r) {
@@ -205,3 +238,9 @@ void flight_loops_take_stats(loop_id_t id, loop_report_t *r) {
 bool flight_loops_imu_sample(lsm6dso_sample_t *out) {
   return s_imu_box && xQueuePeek(s_imu_box, out, 0) == pdTRUE;
 }
+
+bool flight_loops_baro_sample(baro_out_t *out) {
+  return s_baro_box && xQueuePeek(s_baro_box, out, 0) == pdTRUE;
+}
+
+void flight_loops_baro_zero(void) { s_baro_zero = true; }

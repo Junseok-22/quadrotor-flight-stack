@@ -22,6 +22,7 @@ static void halt(void) {
 
 void rtos_assert_failed(const char *file, int line) {
   __asm volatile("cpsid i" ::: "memory");
+  console_panic();
   console_printf("\n*** ASSERT: %s:%d ***\n", file, line);
   halt();
 }
@@ -29,6 +30,7 @@ void rtos_assert_failed(const char *file, int line) {
 void vApplicationStackOverflowHook(TaskHandle_t task, char *name) {
   (void)task;
   __asm volatile("cpsid i" ::: "memory");
+  console_panic();
   console_printf("\n*** STACK OVERFLOW: task %s ***\n", name);
   halt();
 }

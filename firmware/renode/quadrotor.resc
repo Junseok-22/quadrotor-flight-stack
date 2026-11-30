@@ -3,13 +3,19 @@
 
 # Interactive, from the repository root:
 #   renode -e '$elf=@build/fw/app/blinky/blinky.elf; include @firmware/renode/quadrotor.resc; start'
-# Press the user button (triggers the fault demo in blinky):
+# Press the user button (fault demo in blinky, stress test in flight):
 #   sysbus.gpioPortA.userButton PressAndRelease
+# Type into the console (flight firmware shell; "help" lists the commands):
+#   usart2 WriteLine "help"      (or type into the analyzer window)
 
 $elf?=@build/fw/app/blinky/blinky.elf
 
 using sysbus
 mach create "quadrotor"
 machine LoadPlatformDescription $ORIGIN/quadrotor_f4.repl
+# A 10 us synchronisation quantum: with the default, timer interrupts of a CPU busy on an
+# I2C transfer arrive late (an emulator artefact; see tests/common.resource).
+emulation SetGlobalQuantum "0.00001"
+macro reset "sysbus LoadELF $elf"
 sysbus LoadELF $elf
 showAnalyzer usart2

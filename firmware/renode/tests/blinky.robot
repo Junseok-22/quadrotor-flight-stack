@@ -6,18 +6,15 @@ Run from the repository root after building the firmware (build/fw):
 # Robot splits arguments on two or more spaces: ${SPACE*2} matches the firmware's
 # double-space field separators.
 
+*** Settings ***
+Resource            common.resource
+
 *** Variables ***
-${ELF}              ${CURDIR}/../../../build/fw/app/blinky/blinky.elf
-${PLATFORM}         ${CURDIR}/../quadrotor_f4.repl
-${UART}             sysbus.usart2
 ${HCLK_PER_MS}      168000
 
 *** Keywords ***
 Boot Firmware
-    Execute Command             mach create "quadrotor"
-    Execute Command             machine LoadPlatformDescription @${PLATFORM}
-    Execute Command             sysbus LoadELF @${ELF}
-    Create Terminal Tester      ${UART}    defaultPauseEmulation=true
+    Boot Board                  ${BLINKY_ELF}
 
 Cycles Per Ms Should Be Close To HCLK
     [Arguments]                 ${line}

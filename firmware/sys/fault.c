@@ -31,6 +31,7 @@ static const struct {
 };
 
 void bsp_fault_handler(const bsp_fault_info_t *f) {
+  console_panic(); /* polled from here on; queued output goes out first */
   console_printf("\n*** FAULT: %s (exception %" PRIu32 ") ***\n", exception_name(f->exception),
                  f->exception);
   if (f->exception >= 16) {

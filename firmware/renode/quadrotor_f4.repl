@@ -19,3 +19,12 @@ imu: Sensors.LSM6DSO_IMU @ spi1Cs 0x0
 
 gpioPortE:
     3 -> spi1Cs@0
+
+// Barometer: ST LPS25HB on I2C1 (PB6 SCL / PB9 SDA), SA0 low.
+// Gap in Renode 1.17's LPS25HB model: RES_CONF.AVGT (bits 3:2, temperature averaging)
+// is dropped on write. The silicon keeps it and the driver verifies it, so keep the
+// written bits as for the IMU above.
+baro: Sensors.LPS25HB @ i2c1 0x5C
+    init:
+        AddAfterWriteWordHook 0x10 "import System; System.AppDomain.CurrentDomain.SetData('lps25hb_avgt_%d' % self.GetHashCode(), int(value) & 0x0C)"
+        AddAfterReadWordHook 0x10 "import System; v = System.AppDomain.CurrentDomain.GetData('lps25hb_avgt_%d' % self.GetHashCode()); value = (value & ~0x0C) | (v if v is not None else 0x0C)"
