@@ -1,0 +1,37 @@
+#ifndef BSP_H
+#define BSP_H
+/* Board support for the STM32F407 flight controller (STM32F4 Discovery pinout). */
+#include <stdbool.h>
+#include <stdint.h>
+
+/* ---- Clocks (clock.c) ---- */
+typedef struct {
+  uint32_t sysclk_hz, hclk_hz, pclk1_hz, pclk2_hz;
+  bool pll; /* false: HSE or PLL failed to start, still on the 16 MHz HSI */
+} bsp_clocks_t;
+
+void bsp_clock_init(void); /* HSE 8 MHz -> PLL 168 MHz; called from Reset_Handler */
+const bsp_clocks_t *bsp_clocks(void);
+const char *bsp_reset_cause(void); /* decoded from RCC_CSR at boot */
+
+/* ---- Faults (startup.c) ---- */
+typedef struct {
+  uint32_t exception; /* active exception number (3 = HardFault, >= 16: IRQ n - 16) */
+  uint32_t r0, r1, r2, r3, r12, lr, pc, xpsr; /* stacked frame */
+  uint32_t exc_return;
+  uint32_t cfsr, hfsr, mmfar, bfar; /* SCB fault status at entry */
+} bsp_fault_info_t;
+
+/* Called for any fault or unhandled interrupt. Weak default spins; the system layer
+ * overrides it to report over the console. Must not return. */
+void bsp_fault_handler(const bsp_fault_info_t *info);
+
+/* ---- Board (board.c) ---- */
+typedef enum { LED_GREEN = 12, LED_ORANGE = 13, LED_RED = 14, LED_BLUE = 15 } bsp_led_t;
+
+void bsp_board_init(void); /* LEDs, user button, console UART pins and clock */
+void bsp_led(bsp_led_t led, bool on);
+void bsp_led_toggle(bsp_led_t led);
+bool bsp_button(void); /* user button (PA0), true while pressed */
+
+#endif /* BSP_H */

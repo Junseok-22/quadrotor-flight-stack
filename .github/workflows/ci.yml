@@ -53,8 +53,10 @@ jobs:
           fi
 
   firmware:
-    name: firmware (cortex-m4)
+    name: firmware (cortex-m4, renode)
     runs-on: ubuntu-24.04
+    env:
+      RENODE_VERSION: 1.17.1
     steps:
       - uses: actions/checkout@v5
 
@@ -68,7 +70,44 @@ jobs:
           cmake -S firmware -B build/fw -G Ninja -DQR_WERROR=ON \
             -DCMAKE_TOOLCHAIN_FILE=$PWD/firmware/cmake/arm-none-eabi.cmake
           cmake --build build/fw
-          arm-none-eabi-size build/fw/hello/hello_fw.elf
 
-      - name: Control library is heap-free and single precision
-        run: scripts/check_embedded.sh build/fw/control/libqr_ctrl.a
+      - name: Heap-free, single precision
+        run: |
+          scripts/check_embedded.sh build/fw/control/libqr_ctrl.a build/fw/lib/fmt/libqr_fmt.a
+          scripts/check_embedded.sh --allow-float-promotion build/fw/app/blinky/blinky.elf
+
+      - name: Cache Renode
+        uses: actions/cache@v4
+        with:
+          path: ~/renode
+          key: renode-${{ env.RENODE_VERSION }}-linux-portable
+
+      - name: Install Renode and its test runner
+        run: |
+          if [ ! -x ~/renode/renode ]; then
+            mkdir -p ~/renode
+            curl -fsSL "https://github.com/renode/renode/releases/download/v${RENODE_VERSION}/renode-${RENODE_VERSION}.linux-portable.tar.gz" |
+              tar xz -C ~/renode --strip-components=1
+          fi
+          python3 -m venv ~/renode-venv
+          ~/renode-venv/bin/pip install -q -r ~/renode/tests/requirements.txt
+          echo "$HOME/renode" >> "$GITHUB_PATH"
+          echo "$HOME/renode-venv/bin" >> "$GITHUB_PATH"
+
+      # Boots the firmware on the emulated STM32F407 board: console output, LED timing,
+      # SysTick vs DWT, and the fault reporter.
+      - name: Renode tests
+        run: renode-test firmware/renode/tests/blinky.robot
+
+      - name: Keep Renode logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: renode-test-results
+          path: |
+            robot_output.xml
+            log.html
+            report.html
+            logs/
+            snapshots/
+          if-no-files-found: ignore

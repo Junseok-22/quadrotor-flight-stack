@@ -1,0 +1,15 @@
+:name: Quadrotor flight controller (STM32F407)
+:description: Boots a firmware image on the quadrotor_f4 board and opens the console UART.
+
+# Interactive, from the repository root:
+#   renode -e '$elf=@build/fw/app/blinky/blinky.elf; include @firmware/renode/quadrotor.resc; start'
+# Press the user button (triggers the fault demo in blinky):
+#   sysbus.gpioPortA.userButton PressAndRelease
+
+$elf?=@build/fw/app/blinky/blinky.elf
+
+using sysbus
+mach create "quadrotor"
+machine LoadPlatformDescription $ORIGIN/quadrotor_f4.repl
+sysbus LoadELF $elf
+showAnalyzer usart2

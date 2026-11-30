@@ -19,15 +19,17 @@ rm -rf "$BUILD/fw"  # fresh: a stale cache from another source dir would break c
 if cmake -S "$ROOT/firmware" -B "$BUILD/fw" -G Ninja \
      -DCMAKE_TOOLCHAIN_FILE="$ROOT/firmware/cmake/arm-none-eabi.cmake" >/dev/null &&
    cmake --build "$BUILD/fw" >/dev/null; then
-  arm-none-eabi-size "$BUILD/fw/hello/hello_fw.elf" && "$ROOT/scripts/check_embedded.sh" "$BUILD/fw/control/libqr_ctrl.a" && ok "firmware ELF + control lib built"
+  "$ROOT/scripts/check_embedded.sh" "$BUILD/fw/control/libqr_ctrl.a" &&
+    "$ROOT/scripts/check_embedded.sh" --allow-float-promotion "$BUILD/fw/app/blinky/blinky.elf" &&
+    ok "firmware ELF + control lib built"
 else bad "firmware ELF built"; fi
 
-step "Renode (boot hello_fw.elf on STM32F4, read UART)"
-if command -v renode >/dev/null && [ -f "$BUILD/fw/hello/hello_fw.elf" ]; then
+step "Renode (boot blinky.elf on the STM32F407 board, read UART)"
+if command -v renode >/dev/null && [ -f "$BUILD/fw/app/blinky/blinky.elf" ]; then
   rm -f "$BUILD/uart.log"
   OUT=$(timeout 90 renode --disable-xwt --console -e \
-    "\$elf=@$BUILD/fw/hello/hello_fw.elf; include @$ROOT/firmware/hello/hello.resc; sysbus.usart2 CreateFileBackend @$BUILD/uart.log true; emulation RunFor \"0.1\"; quit" </dev/null 2>&1)
-  if grep -q "hello from stm32f4" "$BUILD/uart.log" 2>/dev/null; then ok "Renode UART output"; else echo "$OUT" | tail -15; bad "Renode UART output"; fi
+    "mach create; machine LoadPlatformDescription @$ROOT/firmware/renode/quadrotor_f4.repl; sysbus LoadELF @$BUILD/fw/app/blinky/blinky.elf; sysbus.usart2 CreateFileBackend @$BUILD/uart.log true; emulation RunFor \"0.1\"; quit" </dev/null 2>&1)
+  if grep -q "quadrotor-fw" "$BUILD/uart.log" 2>/dev/null; then ok "Renode UART output"; else echo "$OUT" | tail -15; bad "Renode UART output"; fi
 else bad "Renode missing or ELF not built"; fi
 
 step "Python (numpy + matplotlib)"

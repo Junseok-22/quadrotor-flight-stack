@@ -1,0 +1,33 @@
+// Quadrotor flight controller board: STM32F407 on the STM32F4 Discovery pinout.
+// Extends Renode's stock STM32F4 with what the real part and this firmware need:
+// core-coupled RAM, timing models clocked at the 168 MHz the firmware configures,
+// a DWT cycle counter, the four user LEDs and the user button.
+using "platforms/cpus/stm32f4.repl"
+
+// 64 KB CCM (holds the main stack); the stock model omits it.
+ccm: Memory.MappedMemory @ sysbus 0x10000000
+    size: 0x10000
+
+// SysTick and DWT count HCLK (168 MHz), not the stock model's 72 MHz.
+nvic:
+    systickFrequency: 168000000
+
+dwt: Miscellaneous.DWT @ sysbus 0xE0001000
+    frequency: 168000000
+
+cpu:
+    PerformanceInMips: 168
+
+greenLed: Miscellaneous.LED @ gpioPortD 12
+orangeLed: Miscellaneous.LED @ gpioPortD 13
+redLed: Miscellaneous.LED @ gpioPortD 14
+blueLed: Miscellaneous.LED @ gpioPortD 15
+
+gpioPortD:
+    12 -> greenLed@0
+    13 -> orangeLed@0
+    14 -> redLed@0
+    15 -> blueLed@0
+
+userButton: Miscellaneous.Button @ gpioPortA 0
+    -> gpioPortA@0

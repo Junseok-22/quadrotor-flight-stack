@@ -6,8 +6,9 @@ A quadrotor flight stack built from scratch. It has:
 - a nonlinear simulator in C++
 - flight controllers in plain C, designed in MATLAB
 - scenario tests that gate CI
+- bare-metal STM32F407 firmware, tested on an emulated board in Renode
 
-Under way: STM32F4 firmware running in Renode, an error-state EKF, and a ROS 2 ground station.
+Under way: FreeRTOS flight loops and sensor drivers on the firmware, an error-state EKF, and a ROS 2 ground station.
 
 The controllers are one heap-free, single-precision C library. The same source runs in the simulator and cross-compiles for a Cortex-M4.
 
@@ -26,8 +27,9 @@ The controllers are one heap-free, single-precision C library. The same source r
   - a thrown, tumbling launch
 
   The suite found four controller problems on its first run: integrator authority, tilt overshoot on heading changes, bent paths from per-axis velocity clamping, and the mixer at zero thrust. All four are fixed, and three now have regression gates.
-- **Embedded-ready C.** 11.8 KB of code and 0 B of static RAM. CI fails if the Cortex-M4 build references the heap, stdio, or any double-precision routine.
-- **CI.** Release and ASan/UBSan builds with 113 tests, an ARM cross-compile, and a scenario Monte Carlo whose results table is posted to the job summary.
+- **Embedded-ready C.** 6.0 KB of code at `-Os` and 0 B of static RAM. CI fails if the Cortex-M4 build references the heap, stdio, or any double-precision routine.
+- **Bare-metal firmware with no vendor HAL.** The register map, startup code, 168 MHz clock tree, drivers and fault reporter are all written here. The heap-free printf formats `%f` with integer arithmetic only, and matches glibc byte-for-byte on 200,000 random doubles. CI boots the firmware in Renode and checks console output, LED timing, SysTick against the cycle counter, and the fault report.
+- **CI.** Release and ASan/UBSan builds with 127 tests, an ARM cross-compile with Renode tests, and a scenario Monte Carlo whose results table is posted to the job summary.
 
 ## Architecture
 ```mermaid
@@ -51,7 +53,7 @@ flowchart LR
   SENS -- "gyro" --> ATT
   PLANT -- "pos / vel / attitude<br/>(truth until the EKF)" --> POS
   MATLAB["matlab/<br/>linearize · tune · margins"] -. "qr_ctrl_gains.h" .-> CTRL
-  CTRL -. "same source" .-> FW["firmware/<br/>STM32F4 in Renode<br/>(in progress)"]
+  CTRL -. "same source" .-> FW["firmware/<br/>STM32F407, bare metal<br/>tested in Renode"]
 ```
 
 ## Results
@@ -88,7 +90,8 @@ A 10° roll step, flown by the C controller in the nonlinear sim and overlaid on
 | Control design in MATLAB; rate/attitude controllers in C | ✅ |
 | Position control: cascaded PID and geometric SE(3) | ✅ |
 | Scenario tests and Monte Carlo in CI | ✅ |
-| STM32F4 firmware in Renode: FreeRTOS, SPI/I2C drivers, sim ↔ firmware bridge | in progress |
+| STM32F407 bring-up: startup, clocks, console, fault reporting, Renode tests in CI | ✅ |
+| Firmware: FreeRTOS loops, SPI/I2C sensor drivers, sim ↔ firmware bridge | in progress |
 | Error-state EKF, flight on estimated state | planned |
 | ROS 2 ground station (Foxglove), minimum-snap trajectories, failure handling | planned |
 
@@ -98,7 +101,7 @@ A 10° roll step, flown by the C controller in the nonlinear sim and overlaid on
 | [`sim/`](sim/) | C++20 simulator: rigid body, rotors, sensors, wind, closed loop, scenarios (Eigen, GTest) |
 | [`control/`](control/) | Flight controllers in plain C11: rate/attitude, cascaded position, geometric SE(3), mixer |
 | [`matlab/`](matlab/) | Equations of motion, linearization, loop design; generates `qr_ctrl_gains.h` |
-| [`firmware/`](firmware/) | STM32F4 toolchain and Renode platform (firmware in progress) |
+| [`firmware/`](firmware/) | STM32F407 firmware: BSP, console, heap-free printf, apps; Renode board and tests |
 | [`estimation/`](estimation/) | Error-state EKF (planned) |
 | [`ros2_ws/`](ros2_ws/) | ROS 2 Lyrical workspace for the ground station (scaffold) |
 | [`docs/`](docs/) | Design write-ups and plots |
@@ -112,7 +115,7 @@ bash scripts/check_env.sh            # builds a hello-world in each toolchain
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-ctest --test-dir build -j            # 113 tests
+ctest --test-dir build -j            # 127 tests
 ```
 
 Run the simulator and controllers:
@@ -123,10 +126,14 @@ build/sim/qsim_scenarios --log-dir logs/ && python3 scripts/plot_scenarios.py lo
 build/sim/qsim_sensors logs/ 8 && python3 scripts/plot_sensors.py logs/ sensors.png
 ```
 
-Cross-compile the controllers for the Cortex-M4 and check them:
+Build the firmware, check it, and run it on the emulated board:
 ```bash
 cmake -S firmware -B build/fw -G Ninja -DCMAKE_TOOLCHAIN_FILE=$PWD/firmware/cmake/arm-none-eabi.cmake
-cmake --build build/fw && scripts/check_embedded.sh build/fw/control/libqr_ctrl.a
+cmake --build build/fw
+scripts/check_embedded.sh build/fw/control/libqr_ctrl.a build/fw/lib/fmt/libqr_fmt.a
+scripts/check_embedded.sh --allow-float-promotion build/fw/app/blinky/blinky.elf
+renode -e '$elf=@build/fw/app/blinky/blinky.elf; include @firmware/renode/quadrotor.resc; start'
+renode-test firmware/renode/tests/blinky.robot
 ```
 
 The control design needs MATLAB with the Control System and Symbolic Math toolboxes. `matlab/design_attitude.m` regenerates the gains, margins and reference responses.
@@ -135,3 +142,4 @@ The control design needs MATLAB with the Control System and Symbolic Math toolbo
 - [Conventions](docs/conventions.md): frames (ENU / FLU), quaternions, rotor order
 - [Control design](docs/control_design.md): model, loop shaping, C implementation, cascaded vs geometric comparison
 - [Scenario tests](docs/scenarios.md): wind model, scenarios, Monte Carlo results, what they caught
+- [Firmware](docs/firmware.md): boot, clock tree, memory map, heap-free printf, fault reporting, the emulated board

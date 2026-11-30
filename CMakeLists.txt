@@ -30,4 +30,5 @@ endif()
 
 enable_testing()
 add_subdirectory(control)
+add_subdirectory(firmware/lib/fmt)   # host build of the firmware formatter, for its tests
 add_subdirectory(sim)
