@@ -9,7 +9,7 @@ A quadrotor flight stack built from scratch. It has:
 - bare-metal STM32F407 firmware, tested on an emulated board in Renode
 - hardware in the loop: the simulator flies that firmware, in lockstep, over a UART link
 
-Under way: an error-state EKF, a ROS 2 ground station, trajectory planning and failure handling.
+Under way: the EKF's measurement updates and flight on estimated state, a ROS 2 ground station, trajectory planning and failure handling.
 
 The controllers are one heap-free, single-precision C library. The same source runs in the simulator and cross-compiles for a Cortex-M4.
 
@@ -34,8 +34,14 @@ The controllers are one heap-free, single-precision C library. The same source r
 - **My own sensor drivers: an LSM6DSO IMU over SPI and an LPS25HB barometer over I2C.** Each identifies its part, resets it, configures it, and verifies the configuration by reading it back. Both are unit-tested against fake devices and verified in Renode by injecting values into the sensor models: rates and accelerations read back within 1 LSB, pressure within 0.01 hPa, and altitude matches the ISA model. A missing sensor is reported without stopping the loops. The read-back checks found a gap in each of Renode's sensor models, which I patched in the board description rather than weakening the drivers.
 - **A buffered console and command shell.** Transmit goes through DMA from a lock-free ring, so no task waits for the UART and lines never interleave: 150 kB flooded through a 2 kB ring arrives complete. Receive is interrupt-driven, feeding a shell with `stats`, `sensors`, `reset` and more.
 - **Hardware in the loop, in lockstep.** The C++ simulator flies the unmodified firmware on the emulated MCU. Sensor and motor frames (COBS + CRC-16, a protocol shared by both ends) cross USART3, while the simulator advances Renode's virtual clock one millisecond per step. In the loop, the rate loop runs on each sensor frame, as a real flight controller runs on its gyro's data-ready interrupt. Each step the simulator also sets the emulated IMU and barometer, so the firmware's own SPI and I2C drivers read the simulated data. Its gyro reading is at most one sample old, and its barometer altitude is within 4 mm of the truth. Results: **3000/3000 frames answered with no loss or corruption on either side**, at 0.39× real time, and the firmware's controllers hold hover within 9 mm. CI runs it on every push.
+- **An error-state EKF, derived and checked against its own promises.** The 15-state ES-EKF is in plain C, single precision, so the simulator runs exactly what the STM32 will. IMU propagation uses trapezoidal integration with a coning correction. The test suites check:
+  - the transition matrix, against the nonlinear propagation, to 0.2%
+  - the covariance, against closed-form growth, to 0.1–0.2%
+  - IMU-only drift over 100 noise realizations, which matches the filter's σ and a closed-form budget: **12.1 m after 10 s, 91% of the variance from a 0.3 °/s gyro bias**
+
+  The full-state NEES shows where the linearization stops holding (attitude error beyond about 2°), and CI gates both regimes. Derivation in [docs/ekf.md](docs/ekf.md).
 - **Testing the emulator too.** A 60 s timing run caught rate-loop latency jumping to 147 µs. Experiments isolated it to how Renode's I2C model synchronises with the CPU, not the firmware. A finer quantum fixed it, and every emulator gap found so far is documented with its workaround.
-- **CI.** Release and ASan/UBSan builds with 164 host tests, an ARM cross-compile with 21 Renode tests, a hardware-in-the-loop run, and a scenario Monte Carlo whose results table is posted to the job summary.
+- **CI.** Release and ASan/UBSan builds with 176 host tests, an ARM cross-compile with 21 Renode tests, a hardware-in-the-loop run, and a scenario Monte Carlo whose results table is posted to the job summary.
 
 ## Architecture
 ```mermaid
@@ -101,6 +107,16 @@ The firmware on the emulated STM32 flies the simulator's vehicle through its rea
 
 ![hil flights](docs/plots/hil_flights.png)
 
+### Error-state EKF: IMU dead reckoning drifts as predicted
+100 independent realizations of the simulator's IMU model (noise, turn-on biases, bias random walks), each driving its own filter with no measurement updates. The actual error matches the filter's covariance and the closed-form budget. The NEES shows where the linearization stops holding.
+
+| Hover, prediction only | 1 s | 5 s | 10 s |
+|---|---|---|---|
+| Horizontal position: actual RMS / filter σ / closed form | 4.5 / 4.3 / 4.3 cm | 1.79 / 1.71 / 1.71 m | 12.6 / 12.1 / 12.1 m |
+| Tilt: actual / σ | 0.42 / 0.41° | 2.06 / 2.03° | 4.11 / 4.05° |
+
+![ekf drift](docs/plots/ekf_drift.png)
+
 ## Status
 | Area | |
 |---|---|
@@ -115,7 +131,8 @@ The firmware on the emulated STM32 flies the simulator's vehicle through its rea
 | Hardware-in-the-loop bridge: lockstep simulator ↔ firmware over USART3, lossless | ✅ |
 | Simulated sensor data into the emulated IMU and barometer, read by the real drivers | ✅ |
 | Closed-loop flight on the firmware gated in CI: noisy hover, 2 m step, gust, each against an in-process twin | ✅ |
-| Error-state EKF, flight on estimated state | planned |
+| Error-state EKF: derivation, IMU propagation in C, drift and NEES checks against the sensor model in CI | ✅ |
+| EKF measurement updates (GPS, barometer, magnetometer), flight on estimated state | planned |
 | ROS 2 ground station (Foxglove), minimum-snap trajectories, failure handling | planned |
 
 ## Repository layout
@@ -125,7 +142,7 @@ The firmware on the emulated STM32 flies the simulator's vehicle through its rea
 | [`control/`](control/) | Flight controllers in plain C11: rate/attitude, cascaded position, geometric SE(3), mixer |
 | [`matlab/`](matlab/) | Equations of motion, linearization, loop design; generates `qr_ctrl_gains.h` |
 | [`firmware/`](firmware/) | STM32F407 firmware: BSP, FreeRTOS flight loops, IMU and barometer drivers, DMA console and shell, heap-free printf; Renode board and tests |
-| [`estimation/`](estimation/) | Error-state EKF (planned) |
+| [`estimation/`](estimation/) | Error-state EKF in plain C11: IMU propagation, covariance |
 | [`ros2_ws/`](ros2_ws/) | ROS 2 Lyrical workspace for the ground station (scaffold) |
 | [`docs/`](docs/) | Design write-ups and plots |
 | [`scripts/`](scripts/) | Environment setup, plotting, embedded checks |
@@ -139,7 +156,7 @@ bash scripts/check_env.sh            # builds a hello-world in each toolchain
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-ctest --test-dir build -j            # 164 tests
+ctest --test-dir build -j            # 176 tests
 ```
 
 Run the simulator and controllers:
@@ -148,6 +165,7 @@ build/sim/qsim_track cascaded figure8 log.csv           # or geometric | geometr
 build/sim/qsim_scenarios --seeds 50                     # scenario Monte Carlo, markdown table
 build/sim/qsim_scenarios --log-dir logs/ && python3 scripts/plot_scenarios.py logs/ scenarios.png
 build/sim/qsim_sensors logs/ 8 && python3 scripts/plot_sensors.py logs/ sensors.png
+build/sim/qsim_ekf_drift --csv hover.csv                # EKF prediction-only Monte Carlo (100 runs, 30 s)
 ```
 
 Build the firmware, check it, and run it on the emulated board:
@@ -172,6 +190,7 @@ The control design needs MATLAB with the Control System and Symbolic Math toolbo
 ## Documentation
 - [Conventions](docs/conventions.md): frames (ENU / FLU), quaternions, rotor order
 - [Control design](docs/control_design.md): model, loop shaping, C implementation, cascaded vs geometric comparison
+- [Error-state EKF](docs/ekf.md): derivation, discretization, expected drift, consistency checks
 - [Scenario tests](docs/scenarios.md): wind model, scenarios, Monte Carlo results, what they caught
 - [Hardware in the loop](docs/hil.md): lockstep bridge between the simulator and the firmware in Renode, protocol, results
 - [Firmware](docs/firmware.md): boot, clock tree, heap-free printf, fault reporting, FreeRTOS loops and their timing, the IMU and barometer drivers, the console and shell, the emulated board and where it differs from silicon

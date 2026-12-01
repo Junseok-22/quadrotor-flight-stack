@@ -30,6 +30,7 @@ endif()
 
 enable_testing()
 add_subdirectory(control)
+add_subdirectory(estimation)
 add_subdirectory(firmware/lib/fmt)        # host builds of portable firmware libraries,
 add_subdirectory(firmware/lib/loopstats)  # for their unit tests
 add_subdirectory(firmware/lib/ringbuf)
