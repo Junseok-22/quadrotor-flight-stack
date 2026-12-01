@@ -9,7 +9,7 @@ A quadrotor flight stack built from scratch. It has:
 - bare-metal STM32F407 firmware, tested on an emulated board in Renode
 - hardware in the loop: the simulator flies that firmware, in lockstep, over a UART link
 
-Under way: closed-loop flight checks in the loop, an error-state EKF, and a ROS 2 ground station.
+Under way: an error-state EKF, a ROS 2 ground station, trajectory planning and failure handling.
 
 The controllers are one heap-free, single-precision C library. The same source runs in the simulator and cross-compiles for a Cortex-M4.
 
@@ -90,10 +90,16 @@ A 10° roll step, flown by the C controller in the nonlinear sim and overlaid on
 
 ![scenarios](docs/plots/scenarios.png)
 
-### Hardware in the loop: the firmware flies like the simulator's controller
-The same 2 m position step flown by the C controller inside the simulator and by the firmware on the emulated STM32, over the bridge in lockstep. The two differ by at most 3.8 cm (1.4 cm RMS).
+### Hardware in the loop: hovering on my own firmware
+The firmware on the emulated STM32 flies the simulator's vehicle through its real SPI and I2C drivers, in lockstep over the bridge, against an in-process twin: the same C controller inside the simulator, with the same physics, noise and wind. Gated in CI on every push.
 
-![hil vs sim](docs/plots/hil_vs_sim_step.png)
+| Scenario | Frames answered | Max error | Firmware vs in-process twin |
+|---|---|---|---|
+| Hover, full sensor noise | 4000/4000 | 0.7 cm | 0.9 cm |
+| 2 m position step | 4000/4000 | 2.8 cm after 2.5 s | 3.9 cm |
+| 6 m/s side gust | 5000/5000 | 47.9 cm (twin: 47.9 cm) | 0.9 cm |
+
+![hil flights](docs/plots/hil_flights.png)
 
 ## Status
 | Area | |
@@ -108,7 +114,7 @@ The same 2 m position step flown by the C controller inside the simulator and by
 | Barometer: I2C driver for the LPS25HB; buffered DMA console with a command shell | ✅ |
 | Hardware-in-the-loop bridge: lockstep simulator ↔ firmware over USART3, lossless | ✅ |
 | Simulated sensor data into the emulated IMU and barometer, read by the real drivers | ✅ |
-| Closed-loop flight gated in CI (hover, steps) on the firmware | in progress |
+| Closed-loop flight on the firmware gated in CI: noisy hover, 2 m step, gust, each against an in-process twin | ✅ |
 | Error-state EKF, flight on estimated state | planned |
 | ROS 2 ground station (Foxglove), minimum-snap trajectories, failure handling | planned |
 
@@ -157,7 +163,8 @@ renode-test firmware/renode/tests/*.robot
 Fly the firmware from the simulator (hardware in the loop, in Renode):
 ```bash
 cmake --build build --target qsim_hil
-scripts/run_hil.sh --build build -- --steps 3000 --check
+scripts/run_hil.sh --build build -- --scenario step_2m --check   # one flight
+scripts/hil_suite.sh --build build                                 # all three, with a results table
 ```
 
 The control design needs MATLAB with the Control System and Symbolic Math toolboxes. `matlab/design_attitude.m` regenerates the gains, margins and reference responses.

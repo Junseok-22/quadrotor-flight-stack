@@ -10,7 +10,7 @@ Current state:
   - the LPS25HB barometer over I2C, read at 25 Hz, with altitude from the ISA model
   - a buffered console (DMA transmit, interrupt receive) with a command shell
   - a hardware-in-the-loop bridge: the simulator flies this firmware in lockstep over USART3, setting the emulated IMU and barometer every step so the real SPI and I2C drivers read simulated data ([hil.md](hil.md))
-- **Next:** closed-loop flight checks in CI. Until the estimator exists, the attitude and position loops run on a synthetic hovering state, or on the simulator's true state in the loop.
+- **Next:** the error-state EKF, so the loops fly on estimated rather than true state. Until then, the attitude and position loops run on a synthetic hovering state, or on the simulator's true state in the loop.
 
 ## Layout
 | Dir | Contents |

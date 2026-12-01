@@ -33,7 +33,7 @@ add_library(qsim_hil_link src/renode_link.cpp)
 target_link_libraries(qsim_hil_link PUBLIC qsim bridge_proto PRIVATE renode_api qr_warnings)
 
 add_executable(qsim_hil apps/qsim_hil.cpp)
-target_link_libraries(qsim_hil PRIVATE qsim qsim_hil_link qr_warnings)
+target_link_libraries(qsim_hil PRIVATE qsim qsim_loop qsim_hil_link qr_warnings)
 
 add_executable(qsim_scenarios apps/qsim_scenarios.cpp)
 target_link_libraries(qsim_scenarios PRIVATE qsim_loop qr_warnings)
