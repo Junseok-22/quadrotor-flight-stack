@@ -97,7 +97,7 @@ void bridge_start(TaskHandle_t rate_task) {
   bsp_bridge_uart_init();
   uart_init(USART3, bsp_clocks()->pclk1_hz, BAUD);
   const serial_config_t cfg = {USART3, DMA1,   3u,    4u,      USART3_TX_DMA_IRQ, USART3_IRQ, IRQ_PRIORITY,
-                               s_tx,   s_rx,   TX_SIZE, RX_SIZE, rx_hook,           0};
+                               s_tx,   s_rx,   TX_SIZE, RX_SIZE, rx_hook,           0,          true};
   s_task = xTaskCreateStatic(bridge_task, "bridge", TASK_STACK, 0, TASK_PRIORITY, s_stack, &s_tcb);
   serial_init(&s_link, &cfg); /* interrupts on only once the task exists */
 }
@@ -136,6 +136,7 @@ void bridge_get_stats(bridge_stats_t *s) {
   s->bad_frames = s_dec.bad_frames;
   s->overflows = s_dec.overflows;
   s->rx_dropped = s_link.rxq.dropped;
+  s->uart_overruns = s_link.rx_overruns;
   s->seq_gaps = s_seq_gaps;
   s->frames_tx = s_frames_tx;
   s->tx_dropped_bytes = s_link.txq.dropped;

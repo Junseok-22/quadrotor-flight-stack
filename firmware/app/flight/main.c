@@ -80,10 +80,10 @@ static void print_bridge(void) {
   bridge_stats_t b;
   bridge_get_stats(&b);
   console_printf("bridge  rx %" PRIu32 " tx %" PRIu32 "  crc errors %" PRIu32 " bad %" PRIu32 " overflows %" PRIu32
-                 " gaps %" PRIu32 " dropped %" PRIu32 "/%" PRIu32 " B  frame on wire max %" PRIu32
+                 " gaps %" PRIu32 " dropped %" PRIu32 "/%" PRIu32 " B  uart overruns %" PRIu32 "  frame on wire max %" PRIu32
                  " us, wake max %" PRIu32 " us\n",
                  b.frames_rx, b.frames_tx, b.crc_errors, b.bad_frames, b.overflows, b.seq_gaps, b.rx_dropped,
-                 b.tx_dropped_bytes, b.rx_frame_us_max, b.wake_us_max);
+                 b.tx_dropped_bytes, b.uart_overruns, b.rx_frame_us_max, b.wake_us_max);
   est_stats_t e;
   est_get_stats(&e);
   if (e.predicts > 0) {

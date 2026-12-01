@@ -58,6 +58,7 @@ void serial_init(serial_t *s, const serial_config_t *c) {
   s->tx_errors = s->rx_overruns = 0;
   s->rx_hook = c->rx_hook;
   s->rx_hook_ctx = c->rx_hook_ctx;
+  s->single_producer = c->single_producer;
   s->panic = false;
 
   RCC->AHB1ENR |= RCC_AHB1ENR_DMA1EN; /* both USART TX streams used here are on DMA1 */
@@ -72,6 +73,16 @@ size_t serial_write(serial_t *s, const void *data, size_t n) {
   if (s->panic) {
     uart_write(s->usart, (const char *)data, n);
     return n;
+  }
+  if (s->single_producer) {
+    /* The ring is single-producer/single-consumer: the copy needs no lock. Masking it
+       would hold off the receive interrupt for the whole copy: at 2 Mbaud a byte
+       arrives every 5 us, and a 140-byte frame takes longer than that to copy. */
+    const uint32_t w = ringbuf_write(&s->txq, (const uint8_t *)data, (uint32_t)n);
+    const uint32_t pm = irq_save();
+    tx_kick(s);
+    irq_restore(pm);
+    return w;
   }
   const uint32_t pm = irq_save();
   const uint32_t w = ringbuf_write(&s->txq, (const uint8_t *)data, (uint32_t)n);

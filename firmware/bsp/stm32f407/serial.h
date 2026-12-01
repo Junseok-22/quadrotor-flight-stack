@@ -31,6 +31,7 @@ typedef struct {
   volatile uint32_t tx_inflight; /* bytes the TX stream is sending now */
   volatile uint32_t tx_errors, rx_overruns;
   bool panic;
+  bool single_producer;
 } serial_t;
 
 typedef struct {
@@ -42,6 +43,10 @@ typedef struct {
   uint32_t tx_size, rx_size;     /* powers of two */
   serial_rx_hook_t rx_hook;      /* may be NULL */
   void *rx_hook_ctx;
+  /* One task writes (e.g. the bridge): the copy into the transmit ring then runs with
+     interrupts on, and only starting the DMA is masked. With several writers (the
+     console) the whole write is masked, which keeps their lines whole. */
+  bool single_producer;
 } serial_config_t;
 
 /* The USART must already be configured (uart_init); this adds the buffering. */

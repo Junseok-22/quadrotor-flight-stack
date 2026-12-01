@@ -54,7 +54,7 @@ status=${PIPESTATUS[0]}
 # The firmware prints its side of the link once a second of virtual time.
 line=$(grep -a "^bridge " "$OUT/console.log" | tail -1)
 echo "firmware: ${line:-no bridge report (run shorter than 1 s?)}"
-if [ -n "$line" ] && ! echo "$line" | grep -q "crc errors 0 bad 0 overflows 0 gaps 0 dropped 0/0 B"; then
+if [ -n "$line" ] && ! echo "$line" | grep -q "crc errors 0 bad 0 overflows 0 gaps 0 dropped 0/0 B  uart overruns 0"; then
   echo "run_hil: the firmware saw errors on the link"
   status=1
 fi
