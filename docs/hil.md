@@ -61,16 +61,18 @@ Every scenario must also be lossless on the link, and the firmware's drivers mus
 
 | Scenario | Frames answered | Late | Max error | Twin's max error | Final error | Firmware vs twin | Max tilt |
 |---|---|---|---|---|---|---|---|
-| hover_noisy | 4000/4000 | 0 | 0.7 cm | 0.3 cm | 0.2 cm | **0.9 cm** | 0.8° |
-| step_2m | 4000/4000 | 1 | 2.8 cm (after 2.5 s) | 2.4 cm | 0.3 cm | **3.9 cm** | 28.8° |
-| gust | 5000/5000 | 2 | 47.9 cm | 47.9 cm | 20.4 cm | **0.9 cm** | 15.5° |
-| hover_est | 6000/6000 (incl. 2000 pre-flight) | 7 | 18.4 cm | 18.2 cm | 14.9 cm | **2.0 cm** | 2.4° |
+| hover_noisy | 4000/4000 | 21 | 0.3 cm | 0.3 cm | 0.2 cm | **0.5 cm** | 0.5° |
+| step_2m | 4000/4000 | 40 | 2.9 cm (after 2.5 s) | 2.4 cm | 0.3 cm | **3.9 cm** | 29.1° |
+| gust | 5000/5000 | 46 | 47.8 cm | 47.9 cm | 20.6 cm | **0.5 cm** | 15.5° |
+| hover_est | 6000/6000 (incl. 2000 pre-flight) | 25 | 18.3 cm | 18.2 cm | 14.7 cm | **1.4 cm** | 2.1° |
+
+From the CI run. Since the IMU's block data update is emulated (below), the firmware's gyro reads the fed value to 0.035 dps, and the truth-fed scenarios match their twins to 0.5 cm.
 
 ![hil flights](plots/hil_flights.png)
 
 **What the results mean:**
 - **The gust's 20 cm final error isn't a firmware problem.** The twin has it too: it's the velocity integrator's slow tail, found by the scenario suite ([scenarios.md](scenarios.md#known-limitations)). The twin comparison separates "the firmware is wrong" from "the controller design is limited".
-- **Flying on the estimate, the firmware and its twin agree to 2 cm.** Both carry the same ~18 cm navigation error relative to home, from the GPS and barometer drifts' change, which neither can see. The firmware's own report (`ekf` line) agrees: navigation error at most 19 cm, attitude error at most 0.9°, and no measurement rejected except one barometer sample.
+- **Flying on the estimate, the firmware and its twin agree to 1.4 cm.** Both carry the same ~18 cm navigation error relative to home, from the GPS and barometer drifts' change, which neither can see. The firmware's own report (`ekf` line) agrees: navigation error at most 19 cm, attitude error at most 0.9°, and no measurement rejected except one barometer sample.
 - **The noisy hover's early 7 mm dip is the gyro's turn-on bias** in the noise model, which the rate-loop integrator absorbs.
 - **Where the small differences from the twin come from:**
   - the IMU's 70 mdps resolution and up-to-one-sample age through the real driver

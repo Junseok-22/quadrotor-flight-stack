@@ -254,7 +254,7 @@ The same C filter runs on the STM32 ([estimator.c](../firmware/app/flight/estima
 - **Cost:** about 32,000 emulated cycles for a prediction, 30,000 for a GPS update, 12,000 for a magnetometer update and 5,400 for a barometer update. That's about 19% of the CPU at 1 kHz, and under 0.5 ms in the worst millisecond.
 - **Optimizations:** sparse Φ products, sparse measurement rows, per-dt constants cached, a history ring stored against running correction sums (no shifting), and `-O2` for this one library. Together they cut the cost by 20–40%. The next step would be propagating the covariance every few IMU samples. The cycle counts come from Renode's instruction-level model; silicon with flash wait states will cost somewhat more.
 
-In the HIL suite, the `hover_est` scenario has both the firmware and the in-process twin fly on their own EKF from the same sensor realizations. The firmware flies within 2 cm of the twin ([hil.md](hil.md)).
+In the HIL suite, the `hover_est` scenario has both the firmware and the in-process twin fly on their own EKF from the same sensor realizations. The firmware flies within 1.4 cm of the twin ([hil.md](hil.md)).
 
 ## Run it
 ```bash

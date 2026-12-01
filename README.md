@@ -120,7 +120,7 @@ The cascaded controller flies a 60 s figure-8 on the EKF's estimate alone, over 
 
 The total is the GPS drift's change over the minute, which nothing on board can see. The closed-loop NEES stays inside its band.
 
-On the firmware the same filter runs in the 1 kHz rate task, at about 19% of the CPU. In the loop, the firmware's own EKF flies within 2 cm of the in-process twin.
+On the firmware the same filter runs in the 1 kHz rate task, at about 19% of the CPU. In the loop, the firmware's own EKF flies within 1.4 cm of the in-process twin.
 
 ![ekf flight](docs/plots/ekf_flight.png)
 
