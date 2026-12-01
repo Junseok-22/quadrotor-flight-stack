@@ -2,8 +2,8 @@
 # Hardware-in-the-loop run: the flight firmware in Renode (firmware/renode/hil.resc),
 # driven by the simulator (qsim_hil). Starts Renode headless, waits until its
 # external-control server is up, runs qsim_hil, then checks the firmware's own view of
-# the link from its console (frames received/sent, CRC and framing errors, sequence gaps)
-# and stops Renode.
+# the link from its console (frames received/sent, CRC and framing errors, sequence gaps,
+# and whether its drivers read the sensor values the simulator fed) and stops Renode.
 #
 #   scripts/run_hil.sh [--build build/rel] [--fw build/fw] [--out DIR] [-- qsim_hil args...]
 #   e.g. scripts/run_hil.sh -- --steps 3000 --check
@@ -57,5 +57,23 @@ echo "firmware: ${line:-no bridge report (run shorter than 1 s?)}"
 if [ -n "$line" ] && ! echo "$line" | grep -q "crc errors 0 bad 0 overflows 0 gaps 0 dropped 0/0 B"; then
   echo "run_hil: the firmware saw errors on the link"
   status=1
+fi
+# With the emulated sensors fed, the firmware compares what its drivers read with the
+# frames' copies: the gyro may be one IMU sample behind (sample and hold at 1666 Hz), so it
+# must stay within the largest step-to-step change plus a 0.07 dps LSB; barometer altitude
+# within 5 cm of the true altitude change.
+sensors=$(grep -a "^hil sensors" "$OUT/console.log" | tail -1)
+if [ -n "$sensors" ]; then
+  echo "firmware: $sensors"
+  if ! echo "$sensors" | awk '{
+        for (i = 1; i <= NF; ++i) {
+          if ($i == "frame" && $(i+1) == "max") diff = $(i+2)
+          if ($i == "(largest" && $(i+1) == "step") step = $(i+2)
+          if ($i == "truth" && $(i+1) == "max") alt = $(i+2)
+        }
+        exit !(diff <= step + 0.075 && alt < 0.05) }'; then
+    echo "run_hil: the firmware's sensor readings don't match what the simulator fed"
+    status=1
+  fi
 fi
 exit $status

@@ -9,8 +9,8 @@ Current state:
   - the LSM6DSO IMU over SPI: my own driver, with the rate loop reading its gyro every millisecond
   - the LPS25HB barometer over I2C, read at 25 Hz, with altitude from the ISA model
   - a buffered console (DMA transmit, interrupt receive) with a command shell
-  - a hardware-in-the-loop bridge: the simulator flies this firmware in lockstep over USART3 ([hil.md](hil.md))
-- **Next:** feeding the simulator's sensor data into the emulated sensor models, so the real SPI and I2C drivers read it. Until the estimator exists, the attitude and position loops run on a synthetic hovering state, or on the simulator's true state in the loop.
+  - a hardware-in-the-loop bridge: the simulator flies this firmware in lockstep over USART3, setting the emulated IMU and barometer every step so the real SPI and I2C drivers read simulated data ([hil.md](hil.md))
+- **Next:** closed-loop flight checks in CI. Until the estimator exists, the attitude and position loops run on a synthetic hovering state, or on the simulator's true state in the loop.
 
 ## Layout
 | Dir | Contents |

@@ -40,6 +40,17 @@ bool flight_loops_imu_sample(lsm6dso_sample_t *out);
 bool flight_loops_baro_sample(baro_out_t *out);
 /* Take the next barometer reading as altitude zero. */
 void flight_loops_baro_zero(void);
+
+/* Hardware-in-the-loop check that the drivers read what the simulator fed the emulated
+ * sensors: the largest difference between the gyro read over SPI and the frame's copy,
+ * and between the barometer altitude and the true altitude change since its reference. */
+typedef struct {
+  uint32_t imu_samples, baro_samples;
+  float gyro_diff_max_dps;
+  float gyro_step_max_dps;   /* largest change of the frame gyro between steps */
+  float baro_alt_err_max_m;
+} hil_sensor_check_t;
+void flight_loops_hil_check(hil_sensor_check_t *out);
 /* Snapshot loop id's timing window and start a new one (short critical section). */
 void flight_loops_take_stats(loop_id_t id, loop_report_t *r);
 

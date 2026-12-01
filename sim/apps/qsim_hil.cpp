@@ -2,7 +2,11 @@
 // firmware running on the emulated STM32F407 in Renode (start Renode with
 // firmware/renode/hil.resc first; scripts/run_hil.sh does both).
 //
-//   qsim_hil [--steps N] [--control-port P] [--uart-port P] [--noisy] [--log out.csv] [--check]
+//   qsim_hil [--steps N] [--control-port P] [--uart-port P] [--monitor-port P] [--frame-sensors]
+//            [--noisy] [--start-x X] [--log out.csv] [--check]
+// By default the IMU and barometer values are also fed into the emulated sensors each step
+// (through Renode's monitor), so the firmware's own drivers read them; --frame-sensors
+// leaves the sensors alone and the firmware takes them from the frames.
 //
 // Every step sends a SENSOR frame (IMU, barometer, true state), advances the emulation one
 // step and applies the MOTOR frame that answered it on the next step, the same one-tick
@@ -42,6 +46,8 @@ int main(int argc, char** argv) {
     if (a == "--steps") steps = std::atol(next());
     else if (a == "--control-port") link_cfg.control_port = std::atoi(next());
     else if (a == "--uart-port") link_cfg.uart_port = std::atoi(next());
+    else if (a == "--monitor-port") link_cfg.monitor_port = std::atoi(next());
+    else if (a == "--frame-sensors") link_cfg.monitor_port = 0;
     else if (a == "--noisy") noisy = true;
     else if (a == "--log") log_path = next();
     else if (a == "--check") check = true;
@@ -140,6 +146,10 @@ int main(int argc, char** argv) {
               static_cast<unsigned long long>(st.missing), static_cast<unsigned long long>(st.stale));
   std::printf("hil: decoder crc errors %u, bad frames %u, overflows %u; extra virtual time %.3f ms\n",
               st.crc_errors, st.bad_frames, st.overflows, st.extra_virtual_s * 1e3);
+  const double per = st.steps ? 1e3 / static_cast<double>(st.steps) : 0.0;
+  std::printf("hil: sensors %s; wall time per step: run %.2f ms, receive %.2f ms, feed %.2f ms\n",
+              link_cfg.monitor_port > 0 ? "fed into the emulated IMU and barometer" : "from the frames only",
+              st.run_wall_s * per, st.recv_wall_s * per, st.feed_wall_s * per);
   if (!st.late_steps.empty()) {
     std::printf("hil: late at steps");
     for (uint32_t k : st.late_steps) std::printf(" %u", k);

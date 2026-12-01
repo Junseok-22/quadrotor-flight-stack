@@ -68,6 +68,14 @@ void app_print_sensors(void) {
 
 static void print_bridge(void) {
   if (!bridge_active()) return;
+  hil_sensor_check_t c;
+  flight_loops_hil_check(&c);
+  if (c.imu_samples > 0) {
+    console_printf("hil sensors  imu %" PRIu32 " reads, gyro vs frame max %.3f dps (largest step %.3f dps)  baro %" PRIu32
+                   " reads, altitude vs truth max %.3f m\n",
+                   c.imu_samples, (double)c.gyro_diff_max_dps, (double)c.gyro_step_max_dps, c.baro_samples,
+                   (double)c.baro_alt_err_max_m);
+  }
   bridge_stats_t b;
   bridge_get_stats(&b);
   console_printf("bridge  rx %" PRIu32 " tx %" PRIu32 "  crc errors %" PRIu32 " bad %" PRIu32 " overflows %" PRIu32

@@ -22,4 +22,7 @@ sysbus LoadELF $elf
 
 emulation CreateServerSocketTerminal $uart_port "bridge" false
 connector Connect sysbus.usart3 bridge
+# feed(...): the simulator sets the emulated IMU and barometer each step (monitor port).
+include $ORIGIN/hil_feed.py
+# Last: run_hil.sh takes "Listening" as the sign that everything above is in place.
 emulation CreateExternalControlServer "control" $control_port

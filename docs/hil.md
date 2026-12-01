@@ -18,9 +18,34 @@ sequenceDiagram
 ```
 
 ## Why this way
-- **The firmware is unmodified.** It's the same `flight.elf` the Renode tests boot, with its real drivers, FreeRTOS, mailboxes and C controllers. With the simulator attached, its bridge task feeds the loops simulated sensor data. Without it, the loops run as before, on the SPI IMU.
+- **The firmware is unmodified.** It's the same `flight.elf` the Renode tests boot, with its real drivers, FreeRTOS, mailboxes and C controllers. With the simulator attached, its drivers read sensors the simulator sets every step. Without it, the loops run exactly as before.
 - **Lockstep, not real time.** The simulator advances Renode's virtual clock through Renode's external-control API: one step of physics, then exactly one step of emulated MCU time. The emulation never runs ahead of or behind the physics, however fast the host is. Today it runs at 0.4× real time.
 - **The rate loop runs on data, as on a real flight controller.** On hardware the rate loop would be released by the IMU's data-ready interrupt. In the loop, each arriving SENSOR frame plays that role: the bridge task wakes the rate task, which computes and answers with a MOTOR frame for that sample. Each simulation step gets exactly one controller step, and nothing depends on the phase between the simulator's steps and the firmware's tick. The attitude, position and barometer loops stay on the tick.
+
+## Sensors through the firmware's own drivers
+Every step, before advancing the emulation, the simulator also sets the emulated sensors to that step's values:
+- **IMU:** the LSM6DSO model's angular rate, acceleration and temperature
+- **Barometer:** the LPS25HB model's pressure and temperature
+
+It does this with one call to `feed()` ([hil_feed.py](../firmware/renode/hil_feed.py), loaded into Renode's monitor by `hil.resc`). The firmware then reads them as it would on the board:
+- the rate loop reads the gyro over SPI with the LSM6DSO driver
+- the barometer task reads pressure over I2C with the LPS25HB driver
+
+The frame's copies stay in the frame, flagged `BRIDGE_SENSOR_PERIPH`, so the firmware can check its drivers against them. Pass `--frame-sensors` to skip feeding: the rate loop then takes the gyro from the frame.
+
+**Why the monitor, and why one call.** Renode's external-control API advances time but can't set a model's properties, while its monitor can. A monitor command returns only once it has run, so the values are in place before `run_for` starts the step. That avoids the race UART bytes have. Each separate property set costs about 0.8 ms, so the nine values go in a single Python call.
+
+**What the firmware sees** (2 m step, 2500 steps):
+
+| Check | Result |
+|---|---|
+| Gyro read over SPI vs the simulator's value | max 4.04 dps, against a largest step-to-step change of 4.02 dps |
+| Barometer altitude over I2C vs the true altitude change | max 4 mm |
+| Flight vs the in-process controller | x within 3.8 cm (2.2 cm RMS); pitch within 4.5° |
+
+The gyro reading is at most one IMU sample old. The model, like the chip, latches new values at its output data rate (1666 Hz), so a read can return the previous step's sample. It's also quantized to 70 mdps. That's the realistic sensor path, and the reason the flight differs from the in-process one slightly more than with the frame's floats. `run_hil.sh` gates both checks: gyro within one step's change plus one LSB, and altitude within 5 cm.
+
+**Cost.** Feeding takes 7–9 ms of wall time per step, and `run_for` another 2.5–25 ms. That stepped call depends heavily on host thread scheduling: it varied tenfold between sessions on the same machine. A HIL flight with fed sensors runs at about 0.04–0.1× real time. Feeding is the obvious thing to speed up, for example by batching steps.
 
 ## Protocol
 [bridge_proto.h](../firmware/lib/bridge/bridge_proto.h) is portable C, compiled into both the firmware and the simulator.
@@ -73,7 +98,7 @@ Making steps bit-reproducible would need the data to enter through the same orde
 | CRC, framing, overflow errors and sequence gaps (firmware side) | **0** |
 | Late replies | 1–4 per run (step 0, the switch from tick to frames, plus a few injection-race steps) |
 | Virtual time beyond 3 s | 1–2 ms |
-| Speed | 7.6 s wall per 3 s simulated: **0.39× real time** |
+| Speed | 7.6 s wall per 3 s simulated: **0.39× real time** with sensors from the frames (on a good day: see Cost above); 0.04–0.1× with the emulated sensors fed |
 | Firmware rate loop in the loop | 1000.00 µs period, 24 µs execution, 5.6 µs from decoded frame to loop start |
 | Hover with the firmware's controllers closing the loop | max 9.1 mm, RMS 4.8 mm |
 
@@ -98,6 +123,8 @@ scripts/run_hil.sh -- --steps 3000 --check --log hover.csv
 ```
 `qsim_hil` also takes:
 - `--noisy`: the full sensor noise model
+- `--frame-sensors`: don't feed the emulated sensors; the firmware takes the frames' values
+- `--monitor-port`: Renode's monitor port (3458 in `run_hil.sh`)
 - `--control-port` / `--uart-port`: other ports (match them in `hil.resc`)
 - `--step-ms`: more virtual time per step, for measuring latency
 - `--host-wait-ms`: how long to wait for bytes in transit

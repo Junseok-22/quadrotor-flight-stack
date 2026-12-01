@@ -49,6 +49,7 @@ typedef struct {
 static lsm6dso_t *s_imu;
 static lps25hb_t *s_baro;
 static volatile bool s_baro_zero;
+static hil_sensor_check_t s_check;
 
 #define MAILBOX(name, type)        \
   static StaticQueue_t name##_ctl; \
@@ -145,16 +146,30 @@ static void rate_task(void *arg) {
     (void)xQueuePeek(s_att_box, &a, 0);
     qr_ctrl_set_rate_setpoint(&ctrl, a.rate_sp);
     float gyro[3] = {0.0f, 0.0f, 0.0f};
-    if (hil) {
+    const bool from_frame = hil && !(frame.flags & BRIDGE_SENSOR_PERIPH);
+    if (from_frame) {
       if (frame.flags & BRIDGE_SENSOR_IMU) {
         for (int i = 0; i < 3; ++i) gyro[i] = frame.gyro[i];
       }
     } else {
+      /* The IMU over SPI: the board's sensor, or in the loop the emulated one the
+         simulator sets every step. */
       lsm6dso_sample_t imu;
       if (s_imu && lsm6dso_read(s_imu, &imu) == LSM6DSO_OK) {
         imu_to_body(&imu);
         for (int i = 0; i < 3; ++i) gyro[i] = imu.gyro[i];
         (void)xQueueOverwrite(s_imu_box, &imu);
+        if (hil && (frame.flags & BRIDGE_SENSOR_IMU)) {
+          static float prev[3];
+          for (int i = 0; i < 3; ++i) {
+            const float d = fabsf(imu.gyro[i] - frame.gyro[i]) * 57.29578f;
+            if (d > s_check.gyro_diff_max_dps) s_check.gyro_diff_max_dps = d;
+            const float step = fabsf(frame.gyro[i] - prev[i]) * 57.29578f;
+            if (s_check.imu_samples > 0 && step > s_check.gyro_step_max_dps) s_check.gyro_step_max_dps = step;
+            prev[i] = frame.gyro[i];
+          }
+          ++s_check.imu_samples;
+        }
       }
     }
     rate_out_t out;
@@ -218,7 +233,7 @@ static void position_task(void *arg) {
 
 static void baro_task(void *arg) {
   (void)arg;
-  float p0 = 0.0f;
+  float p0 = 0.0f, z0 = 0.0f;
   TickType_t wake = xTaskGetTickCount();
   for (;;) {
     vTaskDelayUntil(&wake, BARO_TICKS);
@@ -226,13 +241,21 @@ static void baro_task(void *arg) {
 
     baro_out_t out;
     if (s_baro && lps25hb_read(s_baro, &out.s) == LPS25HB_OK) {
+      bridge_sensor_t truth;
+      const bool have_truth = bridge_active() && bridge_latest(&truth, 0) && (truth.flags & BRIDGE_SENSOR_TRUTH);
       if ((s_baro_zero || p0 <= 0.0f) && out.s.pressure_pa > 0.0f) {
         p0 = out.s.pressure_pa;
+        z0 = have_truth ? truth.pos[2] : 0.0f;
         s_baro_zero = false;
       }
       out.p0_pa = p0;
       out.altitude_m = p0 > 0.0f ? lps25hb_altitude_m(out.s.pressure_pa, p0) : 0.0f;
       (void)xQueueOverwrite(s_baro_box, &out);
+      if (have_truth && (truth.flags & BRIDGE_SENSOR_PERIPH) && p0 > 0.0f) {
+        const float err = fabsf(out.altitude_m - (truth.pos[2] - z0));
+        if (err > s_check.baro_alt_err_max_m) s_check.baro_alt_err_max_m = err;
+        ++s_check.baro_samples;
+      }
     }
     record(LOOP_BARO, release, start);
   }
@@ -285,3 +308,5 @@ bool flight_loops_baro_sample(baro_out_t *out) {
 }
 
 void flight_loops_baro_zero(void) { s_baro_zero = true; }
+
+void flight_loops_hil_check(hil_sensor_check_t *out) { *out = s_check; }

@@ -30,6 +30,9 @@ enum { BRIDGE_MSG_SENSOR = 0x01, BRIDGE_MSG_MOTOR = 0x02 };
 #define BRIDGE_SENSOR_IMU (1u << 0)  /* gyro and accel valid */
 #define BRIDGE_SENSOR_BARO (1u << 1) /* pressure and temperature valid */
 #define BRIDGE_SENSOR_TRUTH (1u << 2) /* q, pos, vel valid */
+/* The IMU and barometer values are also in the emulated sensors: read them through the
+   drivers (the frame's copies serve as a check). */
+#define BRIDGE_SENSOR_PERIPH (1u << 3)
 
 typedef struct {
   uint32_t seq;           /* simulation step */

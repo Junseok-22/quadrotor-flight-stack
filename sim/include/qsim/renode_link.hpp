@@ -1,10 +1,15 @@
 #pragma once
 // Hardware-in-the-loop link to the flight firmware running in Renode
-// (firmware/renode/hil.resc). Two connections:
+// (firmware/renode/hil.resc). Three connections:
 //   control  Renode's external-control API: advances the emulation's virtual time, so
 //            the simulator and the emulated MCU move in lockstep, one step per call;
 //   bridge   the TCP socket Renode attaches to the MCU's USART3, carrying the
-//            COBS/CRC-16 frames of firmware/lib/bridge/bridge_proto.h.
+//            COBS/CRC-16 frames of firmware/lib/bridge/bridge_proto.h;
+//   monitor  Renode's monitor: each step, feed() (hil_feed.py) sets the emulated IMU and
+//            barometer to the step's values, so the firmware's own SPI and I2C drivers
+//            read them. The command returns before the step runs, so the values are in
+//            place when the firmware reads them. Off with monitor_port = 0 (the frame's
+//            copies are then used directly).
 //
 // step() sends the SENSOR frame for this step, runs the MCU for one step of virtual
 // time and returns the MOTOR frame that answers it. Bytes still crossing the host's TCP
@@ -13,6 +18,7 @@
 // as late.
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "bridge_proto.h"
@@ -26,6 +32,7 @@ class RenodeLink {
   struct Config {
     int control_port = 3456;
     int uart_port = 3457;
+    int monitor_port = 3458;  // 0: don't feed the emulated sensors
     double step_s = 1e-3;     // virtual time per step
     double boot_s = 0.05;     // run before the first step: firmware boot
     double slice_s = 50e-6;   // extra virtual time while a reply is late
@@ -40,6 +47,9 @@ class RenodeLink {
     uint64_t stale = 0;       // MOTOR frames answering an earlier SENSOR frame
     uint32_t crc_errors = 0, bad_frames = 0, overflows = 0;
     double extra_virtual_s = 0.0;
+    double feed_wall_s = 0.0;  // real time spent setting the emulated sensors
+    double run_wall_s = 0.0;   // ... in run_for (the emulation running)
+    double recv_wall_s = 0.0;  // ... waiting for reply bytes
   };
 
   explicit RenodeLink(const Config& cfg);
@@ -54,6 +64,8 @@ class RenodeLink {
 
  private:
   void run_for(double seconds);
+  void feed_sensors(const bridge_sensor_t& s);
+  std::string monitor_command(const std::string& line);
   // Decode whatever has arrived (waiting up to wait_ms for the first byte); keeps the
   // MOTOR frame answering want_seq.
   void receive(uint32_t want_seq, int wait_ms, std::optional<bridge_motor_t>& reply);
@@ -61,7 +73,7 @@ class RenodeLink {
   Config cfg_;
   Stats stats_;
   renode* renode_ = nullptr;
-  int sock_ = -1;
+  int sock_ = -1, mon_ = -1;
   bridge_decoder_t dec_{};
 };
 

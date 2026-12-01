@@ -158,10 +158,12 @@ jobs:
           fi
           echo "$HOME/renode" >> "$GITHUB_PATH"
 
-      # The simulator flies the firmware in lockstep for 5 s of simulated time. Fails if any
-      # frame is lost, damaged, unanswered or out of order, on either side of the link.
-      - name: Hardware-in-the-loop round trip
-        run: scripts/run_hil.sh -- --steps 5000 --check --log build/rel/hil/hover.csv
+      # The simulator flies the firmware in lockstep through a 2 m position step, feeding the
+      # emulated IMU and barometer every step. Fails if any frame is lost, damaged,
+      # unanswered or out of order on either side, or if the firmware's drivers don't read
+      # what was fed (gyro within one IMU sample, baro altitude within 5 cm).
+      - name: Hardware-in-the-loop flight
+        run: scripts/run_hil.sh -- --steps 3000 --start-x -2 --check --log build/rel/hil/step.csv
 
       - name: Keep HIL logs on failure
         if: failure()
