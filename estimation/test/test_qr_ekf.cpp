@@ -35,14 +35,16 @@ std::array<double, 3> quat_log(const double q[4]) {
 }
 
 // Error state dx with x_true = x_est ⊞ dx.
-std::array<double, 15> error_state(const qr_ekf_nominal_t& est, const qr_ekf_nominal_t& tru) {
-  std::array<double, 15> dx{};
+std::array<double, QR_EKF_N> error_state(const qr_ekf_nominal_t& est, const qr_ekf_nominal_t& tru) {
+  std::array<double, QR_EKF_N> dx{};
   for (int i = 0; i < 3; ++i) {
     dx[QR_EKF_P + i] = static_cast<double>(tru.p[i]) - est.p[i];
     dx[QR_EKF_V + i] = static_cast<double>(tru.v[i]) - est.v[i];
     dx[QR_EKF_BA + i] = static_cast<double>(tru.ba[i]) - est.ba[i];
     dx[QR_EKF_BG + i] = static_cast<double>(tru.bg[i]) - est.bg[i];
+    dx[QR_EKF_DG + i] = static_cast<double>(tru.dg[i]) - est.dg[i];
   }
+  dx[QR_EKF_DB] = static_cast<double>(tru.db) - est.db;
   float qi[4] = {est.q[0], -est.q[1], -est.q[2], -est.q[3]}, dq[4];
   qr_quat_mul(qi, tru.q, dq);
   const double dqd[4] = {dq[0], dq[1], dq[2], dq[3]};
@@ -51,14 +53,16 @@ std::array<double, 15> error_state(const qr_ekf_nominal_t& est, const qr_ekf_nom
   return dx;
 }
 
-qr_ekf_nominal_t boxplus(const qr_ekf_nominal_t& x, const std::array<double, 15>& dx) {
+qr_ekf_nominal_t boxplus(const qr_ekf_nominal_t& x, const std::array<double, QR_EKF_N>& dx) {
   qr_ekf_nominal_t y = x;
   for (int i = 0; i < 3; ++i) {
     y.p[i] += static_cast<float>(dx[QR_EKF_P + i]);
     y.v[i] += static_cast<float>(dx[QR_EKF_V + i]);
     y.ba[i] += static_cast<float>(dx[QR_EKF_BA + i]);
     y.bg[i] += static_cast<float>(dx[QR_EKF_BG + i]);
+    y.dg[i] += static_cast<float>(dx[QR_EKF_DG + i]);
   }
+  y.db += static_cast<float>(dx[QR_EKF_DB]);
   const float th[3] = {static_cast<float>(dx[QR_EKF_TH]), static_cast<float>(dx[QR_EKF_TH + 1]),
                        static_cast<float>(dx[QR_EKF_TH + 2])};
   float dq[4];
@@ -84,7 +88,7 @@ TEST(QrEkf, QuatExpMatchesAxisAngle) {
 
 TEST(QrEkf, FirstSampleOnlyStoresIt) {
   qr_ekf_t f;
-  const float sig[15] = {};
+  const float sig[QR_EKF_N] = {};
   const auto x0 = level_at_origin();
   const auto prm = no_noise();
   qr_ekf_init(&f, &prm, &x0, sig);
@@ -97,7 +101,7 @@ TEST(QrEkf, FirstSampleOnlyStoresIt) {
 
 TEST(QrEkf, HoveringStaysPut) {
   qr_ekf_t f;
-  const float sig[15] = {};
+  const float sig[QR_EKF_N] = {};
   const auto x0 = level_at_origin();
   const auto prm = no_noise();
   qr_ekf_init(&f, &prm, &x0, sig);
@@ -112,7 +116,7 @@ TEST(QrEkf, HoveringStaysPut) {
 // An unmodelled accelerometer bias b: p_x = b t^2 / 2.
 TEST(QrEkf, AccelBiasDriftsQuadratically) {
   qr_ekf_t f;
-  const float sig[15] = {};
+  const float sig[QR_EKF_N] = {};
   const auto x0 = level_at_origin();
   const auto prm = no_noise();
   qr_ekf_init(&f, &prm, &x0, sig);
@@ -126,7 +130,7 @@ TEST(QrEkf, AccelBiasDriftsQuadratically) {
 // "accelerates" at g sin(b t): p_x = g (b t - sin(b t)) / b^2 ~ g b t^3 / 6.
 TEST(QrEkf, GyroBiasDriftsCubically) {
   qr_ekf_t f;
-  const float sig[15] = {};
+  const float sig[QR_EKF_N] = {};
   const auto x0 = level_at_origin();
   const auto prm = no_noise();
   qr_ekf_init(&f, &prm, &x0, sig);
@@ -150,7 +154,7 @@ TEST(QrEkf, TracksACircleFromExactImuSamples) {
     acc[2] = kG;
   };
   qr_ekf_t f;
-  const float sig[15] = {};
+  const float sig[QR_EKF_N] = {};
   qr_ekf_nominal_t x0{};
   x0.p[0] = static_cast<float>(r);
   x0.v[1] = static_cast<float>(r * W);
@@ -193,7 +197,7 @@ TEST(QrEkf, AttitudeFollowsConingMotion) {
     for (int i = 0; i < 4; ++i) q[i] = (q[i] + dq[i]) / std::sqrt(n);
   }
   qr_ekf_t f;
-  const float sig[15] = {};
+  const float sig[QR_EKF_N] = {};
   const auto x0 = level_at_origin();
   const auto prm = no_noise();
   qr_ekf_init(&f, &prm, &x0, sig);
@@ -220,6 +224,7 @@ TEST(QrEkf, AttitudeFollowsConingMotion) {
 TEST(QrEkf, TransitionMatchesNonlinearPropagation) {
   std::mt19937 rng(7);
   std::normal_distribution<float> n01;
+  const qr_ekf_params_t prm_t = no_noise();
   for (int trial = 0; trial < 20; ++trial) {
     qr_ekf_nominal_t x{};
     const float r0[3] = {n01(rng), n01(rng), n01(rng)};
@@ -229,14 +234,14 @@ TEST(QrEkf, TransitionMatchesNonlinearPropagation) {
       x.ba[i] = 0.1f * n01(rng);
       x.bg[i] = 0.02f * n01(rng);
     }
-    std::array<double, 15> dx{};
-    for (int i = 0; i < 15; ++i) dx[i] = 1e-3 * n01(rng);
+    std::array<double, QR_EKF_N> dx{};
+    for (int i = 0; i < QR_EKF_N; ++i) dx[i] = 1e-3 * n01(rng);
     qr_ekf_nominal_t xt = boxplus(x, dx);
 
     // Product of the per-step transitions (double), linearized along the estimate.
-    std::array<double, 225> Phi_tot{};
-    for (int i = 0; i < 15; ++i) Phi_tot[i * 15 + i] = 1.0;
-    float Phi[225];
+    std::array<double, QR_EKF_N * QR_EKF_N> Phi_tot{};
+    for (int i = 0; i < QR_EKF_N; ++i) Phi_tot[i * QR_EKF_N + i] = 1.0;
+    float Phi[QR_EKF_N * QR_EKF_N];
     float g0[3], a0[3], g1[3], a1[3];
     auto sample = [&](int k, float g[3], float a[3]) {
       const double t = k * 1e-3;
@@ -250,13 +255,13 @@ TEST(QrEkf, TransitionMatchesNonlinearPropagation) {
     sample(0, g0, a0);
     for (int k = 1; k <= 200; ++k) {
       sample(k, g1, a1);
-      qr_ekf_transition(&x, g0, a0, g1, a1, kDt, Phi);
-      std::array<double, 225> nt{};
-      for (int i = 0; i < 15; ++i)
-        for (int j = 0; j < 15; ++j) {
+      qr_ekf_transition(&prm_t, &x, g0, a0, g1, a1, kDt, Phi);
+      std::array<double, QR_EKF_N * QR_EKF_N> nt{};
+      for (int i = 0; i < QR_EKF_N; ++i)
+        for (int j = 0; j < QR_EKF_N; ++j) {
           double acc = 0;
-          for (int m = 0; m < 15; ++m) acc += static_cast<double>(Phi[i * 15 + m]) * Phi_tot[m * 15 + j];
-          nt[i * 15 + j] = acc;
+          for (int m = 0; m < QR_EKF_N; ++m) acc += static_cast<double>(Phi[i * QR_EKF_N + m]) * Phi_tot[m * QR_EKF_N + j];
+          nt[i * QR_EKF_N + j] = acc;
         }
       Phi_tot = nt;
       qr_ekf_propagate_nominal(&x, g0, a0, g1, a1, kG, kDt);
@@ -265,9 +270,9 @@ TEST(QrEkf, TransitionMatchesNonlinearPropagation) {
       std::copy(a1, a1 + 3, a0);
     }
     const auto got = error_state(x, xt);
-    for (int i = 0; i < 15; ++i) {
+    for (int i = 0; i < QR_EKF_N; ++i) {
       double want = 0;
-      for (int j = 0; j < 15; ++j) want += Phi_tot[i * 15 + j] * dx[j];
+      for (int j = 0; j < QR_EKF_N; ++j) want += Phi_tot[i * QR_EKF_N + j] * dx[j];
       // Second-order terms are ~|dx|^2 ~ 1e-6 relative to dx; float rounding ~1e-6 m.
       EXPECT_NEAR(got[i], want, 2e-3 * std::abs(want) + 5e-6) << "trial " << trial << " state " << i;
     }
@@ -283,14 +288,14 @@ TEST(QrEkf, TransitionMatchesNonlinearPropagation) {
 TEST(QrEkf, CovarianceGrowsAsTheClosedForms) {
   const double T = 10.0, g = kG;
   const float gyro[3] = {0, 0, 0}, acc[3] = {0, 0, kG};
-  auto run = [&](qr_ekf_params_t prm, const float sig[15]) {
+  auto run = [&](qr_ekf_params_t prm, const float sig[QR_EKF_N]) {
     qr_ekf_t f;
     const auto x0 = level_at_origin();
     qr_ekf_init(&f, &prm, &x0, sig);
     for (int k = 0; k <= 10000; ++k) qr_ekf_predict(&f, gyro, acc, kDt);
     return f;
   };
-  const float zero[15] = {};
+  const float zero[QR_EKF_N] = {};
   {
     auto prm = no_noise();
     prm.accel_noise = 1.86e-3f;
@@ -310,7 +315,7 @@ TEST(QrEkf, CovarianceGrowsAsTheClosedForms) {
     EXPECT_NEAR(P(f, QR_EKF_TH + 2, QR_EKF_TH + 2), Ng2 * T, 1e-3 * Ng2 * T);  // yaw: no coupling
   }
   {
-    float sig[15] = {};
+    float sig[QR_EKF_N] = {};
     sig[QR_EKF_BG] = sig[QR_EKF_BG + 1] = sig[QR_EKF_BG + 2] = 0.005f;
     const auto f = run(no_noise(), sig);
     const double want = std::pow(g * 0.005 * T * T * T / 6, 2);
@@ -319,10 +324,154 @@ TEST(QrEkf, CovarianceGrowsAsTheClosedForms) {
     EXPECT_NEAR(P(f, QR_EKF_P + 2, QR_EKF_P + 2), 0.0, 1e-6);
   }
   {
-    float sig[15] = {};
+    float sig[QR_EKF_N] = {};
     sig[QR_EKF_BA] = sig[QR_EKF_BA + 1] = sig[QR_EKF_BA + 2] = 0.05f;
     const auto f = run(no_noise(), sig);
     const double want = std::pow(0.05 * T * T / 2, 2);
     for (int i = 0; i < 3; ++i) EXPECT_NEAR(P(f, QR_EKF_P + i, QR_EKF_P + i), want, 1e-3 * want);
   }
+}
+
+// ---------------- measurement updates ----------------
+
+namespace {
+
+qr_ekf_params_t with_sensors() {
+  qr_ekf_params_t p = no_noise();
+  p.mag_field[1] = 22.0f;
+  p.mag_field[2] = -42.0f;
+  return p;
+}
+
+float sigma_of(const qr_ekf_t& f, int i) { return std::sqrt(P(f, i, i)); }
+
+}  // namespace
+
+// One GPS fix into a vague prior: the scalar Kalman update, per axis.
+TEST(QrEkfUpdate, GpsPositionIsTheScalarKalmanUpdate) {
+  qr_ekf_t f;
+  float sig[QR_EKF_N] = {};
+  for (int i = 0; i < 3; ++i) {
+    sig[QR_EKF_P + i] = 3.0f;
+    sig[QR_EKF_V + i] = 1.0f;
+  }
+  const auto x0 = level_at_origin();
+  const auto prm = with_sensors();
+  qr_ekf_init(&f, &prm, &x0, sig);
+  const float g[3] = {0, 0, 0}, a[3] = {0, 0, kG};
+  qr_ekf_predict(&f, g, a, kDt);
+  const float pos[3] = {1.0f, -2.0f, 0.5f}, vel[3] = {0, 0, 0}, ps[3] = {1, 1, 2}, vs[3] = {0.1f, 0.1f, 0.1f};
+  EXPECT_EQ(qr_ekf_update_gps(&f, pos, vel, 0.0f, ps, vs), 0);
+  for (int i = 0; i < 3; ++i) {
+    const double k = 9.0 / (9.0 + ps[i] * ps[i]);
+    EXPECT_NEAR(f.x.p[i], k * pos[i], 1e-5);
+    EXPECT_NEAR(sigma_of(f, QR_EKF_P + i), std::sqrt(9.0 * (1 - k)), 1e-5);
+  }
+  EXPECT_EQ(f.gps.fused, 6u);
+}
+
+// A fix taken 100 ms ago, of a vehicle the filter already tracks exactly, must not move
+// the estimate: it is compared with where the vehicle was then, not where it is now.
+TEST(QrEkfUpdate, GpsLatencyIsCompensated) {
+  qr_ekf_t f;
+  float sig[QR_EKF_N] = {};
+  for (int i = 0; i < 3; ++i) {
+    sig[QR_EKF_P + i] = 1.0f;
+    sig[QR_EKF_V + i] = 0.5f;
+  }
+  auto x0 = level_at_origin();
+  x0.v[0] = 5.0f;
+  const auto prm = with_sensors();
+  qr_ekf_init(&f, &prm, &x0, sig);
+  const float g[3] = {0, 0, 0}, a[3] = {0, 0, kG};
+  for (int k = 0; k <= 1000; ++k) qr_ekf_predict(&f, g, a, kDt);  // 1 s at 5 m/s
+  const float before = f.x.p[0];
+  const float pos[3] = {5.0f * 0.9f, 0, 0}, vel[3] = {5.0f, 0, 0}, s3[3] = {0.5f, 0.5f, 0.5f};
+  qr_ekf_update_gps(&f, pos, vel, 0.1f, s3, s3);
+  EXPECT_NEAR(f.x.p[0], before, 2e-3);
+  EXPECT_NEAR(f.x.p[0], 5.0f, 1e-3);
+}
+
+// The magnetometer makes heading observable: 30 deg of yaw error, level and still,
+// corrected within a second of 100 Hz updates.
+TEST(QrEkfUpdate, MagnetometerCorrectsYaw) {
+  qr_ekf_t f;
+  float sig[QR_EKF_N] = {};
+  // Tilt known (in flight, gravity through the velocity updates pins it): one field
+  // vector constrains only two attitude angles.
+  sig[QR_EKF_TH] = sig[QR_EKF_TH + 1] = 1e-3f;
+  sig[QR_EKF_TH + 2] = 0.6f;
+  auto x0 = level_at_origin();
+  const float yaw[3] = {0, 0, 0.52f};  // the filter thinks it faces 30 deg left; truth faces east
+  qr_quat_exp(yaw, x0.q);
+  const auto prm = with_sensors();
+  qr_ekf_init(&f, &prm, &x0, sig);
+  const float g[3] = {0, 0, 0}, a[3] = {0, 0, kG}, mag[3] = {0.0f, 22.0f, -42.0f};
+  for (int k = 0; k <= 1000; ++k) {
+    qr_ekf_predict(&f, g, a, kDt);
+    if (k % 10 == 0) qr_ekf_update_mag(&f, mag, 0.4f);
+  }
+  const float r[3] = {0, 0, 0};
+  float q_true[4];
+  qr_quat_exp(r, q_true);
+  qr_ekf_nominal_t tru = f.x;
+  std::copy(q_true, q_true + 4, tru.q);
+  const auto dx = error_state(f.x, tru);
+  EXPECT_LT(std::abs(dx[QR_EKF_TH + 2]), 0.01) << "yaw error after 1 s [rad]";
+  EXPECT_LT(sigma_of(f, QR_EKF_TH + 2), 0.01);
+}
+
+TEST(QrEkfUpdate, BaroEstimatesAltitudePlusDrift) {
+  qr_ekf_t f;
+  float sig[QR_EKF_N] = {};
+  sig[QR_EKF_P + 2] = 2.0f;
+  sig[QR_EKF_DB] = 0.3f;
+  const auto x0 = level_at_origin();
+  auto prm = with_sensors();
+  prm.baro_drift_sigma = 0.3f;
+  prm.baro_drift_tau = 100.0f;
+  qr_ekf_init(&f, &prm, &x0, sig);
+  const float g[3] = {0, 0, 0}, a[3] = {0, 0, kG};
+  qr_ekf_predict(&f, g, a, kDt);
+  qr_ekf_update_baro(&f, 1.0f, 0.1f);
+  // Prior variances 4 (altitude) and 0.09 (drift) share one measurement in proportion.
+  const double S = 4.0 + 0.09 + 0.01;
+  EXPECT_NEAR(f.x.p[2], 4.0 / S, 1e-5);
+  EXPECT_NEAR(f.x.db, 0.09 / S, 1e-5);
+}
+
+TEST(QrEkfUpdate, GateRejectsAnOutlier) {
+  qr_ekf_t f;
+  float sig[QR_EKF_N] = {};
+  for (int i = 0; i < 3; ++i) sig[QR_EKF_P + i] = sig[QR_EKF_V + i] = 1.0f;
+  const auto x0 = level_at_origin();
+  auto prm = with_sensors();
+  prm.gate_sigma = 5.0f;
+  qr_ekf_init(&f, &prm, &x0, sig);
+  const float g[3] = {0, 0, 0}, a[3] = {0, 0, kG};
+  qr_ekf_predict(&f, g, a, kDt);
+  const float pos[3] = {100, 0, 0}, vel[3] = {0, 0, 0}, s3[3] = {1, 1, 1};
+  EXPECT_EQ(qr_ekf_update_gps(&f, pos, vel, 0.0f, s3, s3), 1);  // x rejected; y, z, velocity fused
+  EXPECT_EQ(f.x.p[0], 0.0f);
+  EXPECT_EQ(f.gps.rejected, 1u);
+  EXPECT_EQ(f.gps.fused, 5u);
+}
+
+// With no measurements a Gauss-Markov drift keeps its stationary spread.
+TEST(QrEkfUpdate, DriftKeepsItsStationarySpread) {
+  qr_ekf_t f;
+  float sig[QR_EKF_N] = {};
+  for (int i = 0; i < 3; ++i) sig[QR_EKF_DG + i] = 0.8f;
+  sig[QR_EKF_DB] = 0.3f;
+  const auto x0 = level_at_origin();
+  auto prm = with_sensors();
+  for (int i = 0; i < 3; ++i) prm.gps_drift_sigma[i] = 0.8f;
+  prm.gps_drift_tau = 60.0f;
+  prm.baro_drift_sigma = 0.3f;
+  prm.baro_drift_tau = 100.0f;
+  qr_ekf_init(&f, &prm, &x0, sig);
+  const float g[3] = {0, 0, 0}, a[3] = {0, 0, kG};
+  for (int k = 0; k <= 20000; ++k) qr_ekf_predict(&f, g, a, kDt);
+  EXPECT_NEAR(sigma_of(f, QR_EKF_DG), 0.8, 0.8 * 2e-3);
+  EXPECT_NEAR(sigma_of(f, QR_EKF_DB), 0.3, 0.3 * 2e-3);
 }

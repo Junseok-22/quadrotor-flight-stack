@@ -49,6 +49,13 @@ struct DriftResult {
 
 DriftResult run_ekf_drift(const DriftConfig& cfg);
 
+// The truth flight both studies use: the cascaded C controller on ideal sensors, so the
+// trajectory is the same for every sensor realization. One Truth per 1 ms tick.
+std::vector<Truth> fly_truth(const std::string& trajectory, double duration);
+
+// Upper quantile of chi-square(k) at standard-normal quantile z (Wilson-Hilferty).
+double chi2_quantile(double k, double z);
+
 // Closed-form per-axis position variance for a level, hovering vehicle (docs/ekf.md).
 double hover_horizontal_variance(const ImuParams& p, double t, double gravity);
 double hover_vertical_variance(const ImuParams& p, double t);

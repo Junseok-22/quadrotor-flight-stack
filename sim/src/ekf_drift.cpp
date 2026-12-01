@@ -16,23 +16,31 @@ namespace {
 using Vec15 = Eigen::Matrix<double, 15, 1>;
 using Mat15 = Eigen::Matrix<double, 15, 15>;
 
+}  // namespace
+
+// Wilson-Hilferty: within 0.1% for k > 100.
+double chi2_quantile(double k, double z) {
+  const double a = 2.0 / (9.0 * k);
+  return k * std::pow(1.0 - a + z * std::sqrt(a), 3.0);
+}
+
 // The truth flight: the cascaded C controller on ideal sensors, so the trajectory is the
 // same for every IMU realization.
-std::vector<Truth> fly_truth(const DriftConfig& cfg) {
+std::vector<Truth> fly_truth(const std::string& trajectory, double duration) {
   ClosedLoopConfig lc;
   lc.controller = Controller::Cascaded;
   lc.ideal_sensors = true;
   ClosedLoop loop(lc);
   const Vec3 c(0, 0, 10);
-  if (cfg.trajectory == "hover") {
+  if (trajectory == "hover") {
     loop.set_reference(hold(c));
-  } else if (cfg.trajectory == "figure8") {
+  } else if (trajectory == "figure8") {
     loop.set_reference(figure8(c, 2.0, 1.0, 8.0));
   } else {
     throw std::invalid_argument("trajectory must be hover or figure8");
   }
   loop.start_on_reference();
-  const auto n = static_cast<std::size_t>(std::lround(cfg.duration / 1e-3));
+  const auto n = static_cast<std::size_t>(std::lround(duration / 1e-3));
   std::vector<Truth> out;
   out.reserve(n + 1);
   const Environment env{};
@@ -43,11 +51,7 @@ std::vector<Truth> fly_truth(const DriftConfig& cfg) {
   return out;
 }
 
-// Upper quantile of chi-square(k) (Wilson-Hilferty; within 0.1% for k > 100).
-double chi2_quantile(double k, double z) {
-  const double a = 2.0 / (9.0 * k);
-  return k * std::pow(1.0 - a + z * std::sqrt(a), 3.0);
-}
+namespace {
 
 void to_f(const Vec3& v, float out[3]) {
   for (int i = 0; i < 3; ++i) out[i] = static_cast<float>(v(i));
@@ -74,7 +78,7 @@ double hover_vertical_variance(const ImuParams& p, double t) {
 }
 
 DriftResult run_ekf_drift(const DriftConfig& cfg) {
-  const std::vector<Truth> truth = fly_truth(cfg);
+  const std::vector<Truth> truth = fly_truth(cfg.trajectory, cfg.duration);
   const double gravity = QuadParams{}.body.gravity;
   const int every = static_cast<int>(std::lround(cfg.record_every / 1e-3));
   const std::size_t npts = (truth.size() - 1) / static_cast<std::size_t>(every) + 1;
@@ -86,16 +90,17 @@ DriftResult run_ekf_drift(const DriftConfig& cfg) {
   };
   std::vector<Acc> acc(npts);
 
-  const qr_ekf_params_t prm{static_cast<float>(cfg.imu.gyro_noise_density),
-                            static_cast<float>(cfg.imu.accel_noise_density),
-                            static_cast<float>(cfg.imu.gyro_bias_random_walk),
-                            static_cast<float>(cfg.imu.accel_bias_random_walk),
-                            static_cast<float>(gravity)};
+  qr_ekf_params_t prm{};  // the GPS / barometer drifts and the gate are unused here
+  prm.gyro_noise = static_cast<float>(cfg.imu.gyro_noise_density);
+  prm.accel_noise = static_cast<float>(cfg.imu.accel_noise_density);
+  prm.gyro_bias_rw = static_cast<float>(cfg.imu.gyro_bias_random_walk);
+  prm.accel_bias_rw = static_cast<float>(cfg.imu.accel_bias_random_walk);
+  prm.gravity = static_cast<float>(gravity);
   // Initial uncertainty: 1 cm, 1 cm/s, 1 mrad (as after an alignment), and the IMU's
   // turn-on bias spread. The filter's start is drawn from it, so the run is consistent
   // from t = 0.
   constexpr double kP0 = 0.01, kV0 = 0.01, kTh0 = 1e-3;
-  float sigma0[QR_EKF_N];
+  float sigma0[QR_EKF_N] = {};  // the GPS and barometer drifts stay unmodelled (zero) here
   for (int i = 0; i < 3; ++i) {
     sigma0[QR_EKF_P + i] = static_cast<float>(kP0);
     sigma0[QR_EKF_V + i] = static_cast<float>(kV0);
@@ -121,12 +126,13 @@ DriftResult run_ekf_drift(const DriftConfig& cfg) {
     qr_ekf_init(&f, &prm, &x0, sigma0);
     // The same covariance propagated in double alongside (same Phi, same Qd): the
     // reference for the full-state NEES, and a measure of the float filter's rounding.
+    // Only the 15 vehicle states: the drift states have no covariance in this study.
     Mat15 Pd = Mat15::Zero();
     for (int i = 0; i < 15; ++i) Pd(i, i) = static_cast<double>(sigma0[i]) * sigma0[i];
     float qd[QR_EKF_N];
     qr_ekf_process_noise(&prm, 1e-3f, qd);
     Mat15 Qd = Mat15::Zero();
-    for (int i = 0; i < 15; ++i) Qd(i, i) = qd[i];
+    for (int i = 0; i < 15; ++i) Qd(i, i) = qd[i];  // the vehicle block of the 19
 
     for (std::size_t k = 0; k < truth.size(); ++k) {
       const ImuSample m = imu.sample(truth[k]);
@@ -137,7 +143,7 @@ DriftResult run_ekf_drift(const DriftConfig& cfg) {
       if (k > 0) {
         Mat15 Phi;  // qr_ekf_predict leaves this interval's transition in scratch[0]
         for (int i = 0; i < 15; ++i)
-          for (int j = 0; j < 15; ++j) Phi(i, j) = f.scratch[0][i * 15 + j];
+          for (int j = 0; j < 15; ++j) Phi(i, j) = f.scratch[0][i * QR_EKF_N + j];
         Pd = Phi * Pd * Phi.transpose() + Qd;
       }
       if (k % static_cast<std::size_t>(every) != 0) continue;
@@ -154,7 +160,7 @@ DriftResult run_ekf_drift(const DriftConfig& cfg) {
       dx.segment<3>(QR_EKF_TH) = quat::log(qe.conjugate() * x.q);
       Mat15 P;
       for (int i = 0; i < 15; ++i)
-        for (int j = 0; j < 15; ++j) P(i, j) = f.P[i * 15 + j];
+        for (int j = 0; j < 15; ++j) P(i, j) = f.P[i * QR_EKF_N + j];
 
       Acc& A = acc[k / static_cast<std::size_t>(every)];
       A.pos_h += dx.segment<2>(QR_EKF_P).squaredNorm();

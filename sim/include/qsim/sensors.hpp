@@ -114,6 +114,7 @@ class Baro {
  public:
   Baro(const BaroParams& p, std::uint64_t seed);
   BaroSample sample(const Truth& truth);
+  double drift() const { return drift_; }  // altitude error of the latest sample, less white noise [m]
 
  private:
   BaroParams p_;
@@ -136,6 +137,7 @@ class Gps {
   Gps(const GpsParams& p, std::uint64_t seed, double sim_dt);
   void record(const Truth& truth);    // call every sim tick (feeds the latency buffer)
   GpsSample sample(const Truth& now); // measurement of the state `latency` seconds ago
+  const Vec3& drift() const { return drift_; }  // position error of the latest fix, less white noise [m]
 
  private:
   GpsParams p_;
@@ -150,6 +152,8 @@ class SensorSuite {
   SensorSuite(const SensorParams& p, std::uint64_t seed, double sim_dt);
   SensorOutput update(std::uint64_t tick, const Truth& truth);
   const Imu& imu() const { return imu_; }
+  const Baro& baro() const { return baro_; }
+  const Gps& gps() const { return gps_; }
 
  private:
   static std::uint64_t period_ticks(double rate_hz, double sim_dt);

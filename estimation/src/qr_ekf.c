@@ -112,8 +112,12 @@ void qr_ekf_propagate_nominal(qr_ekf_nominal_t *x, const float g0[3], const floa
   memcpy(x->q, q1, sizeof q1);
 }
 
-void qr_ekf_transition(const qr_ekf_nominal_t *x, const float g0[3], const float a0[3],
-                       const float g1[3], const float a1[3], float dt, float Phi[N * N]) {
+/* Gauss-Markov drift over dt: decay factor; 1 (a constant) when the drift isn't modelled. */
+static float gm_decay(float sigma, float tau, float dt) { return sigma > 0.0f ? expf(-dt / tau) : 1.0f; }
+
+void qr_ekf_transition(const qr_ekf_params_t *prm, const qr_ekf_nominal_t *x, const float g0[3],
+                       const float a0[3], const float g1[3], const float a1[3], float dt,
+                       float Phi[N * N]) {
   float w0[3], w1[3], f0[3], f1[3];
   for (int i = 0; i < 3; ++i) {
     w0[i] = g0[i] - x->bg[i];
@@ -155,6 +159,10 @@ void qr_ekf_transition(const qr_ekf_nominal_t *x, const float g0[3], const float
     for (int j = 0; j < 3; ++j) Phi[(QR_EKF_TH + i) * N + QR_EKF_TH + j] = Rth[3 * j + i];
   }
   put_diag(Phi, QR_EKF_TH, QR_EKF_BG, -dt);
+  for (int i = 0; i < 3; ++i) {
+    Phi[(QR_EKF_DG + i) * N + QR_EKF_DG + i] = gm_decay(prm->gps_drift_sigma[i], prm->gps_drift_tau, dt);
+  }
+  Phi[QR_EKF_DB * N + QR_EKF_DB] = gm_decay(prm->baro_drift_sigma, prm->baro_drift_tau, dt);
 }
 
 void qr_ekf_process_noise(const qr_ekf_params_t *prm, float dt, float Qd[N]) {
@@ -164,7 +172,12 @@ void qr_ekf_process_noise(const qr_ekf_params_t *prm, float dt, float Qd[N]) {
     Qd[QR_EKF_TH + i] = prm->gyro_noise * prm->gyro_noise * dt;
     Qd[QR_EKF_BA + i] = prm->accel_bias_rw * prm->accel_bias_rw * dt;
     Qd[QR_EKF_BG + i] = prm->gyro_bias_rw * prm->gyro_bias_rw * dt;
+    /* Gauss-Markov: e <- a e + w with var(w) = sigma^2 (1 - a^2), so the spread stays sigma. */
+    const float a = gm_decay(prm->gps_drift_sigma[i], prm->gps_drift_tau, dt);
+    Qd[QR_EKF_DG + i] = prm->gps_drift_sigma[i] * prm->gps_drift_sigma[i] * (1.0f - a * a);
   }
+  const float a = gm_decay(prm->baro_drift_sigma, prm->baro_drift_tau, dt);
+  Qd[QR_EKF_DB] = prm->baro_drift_sigma * prm->baro_drift_sigma * (1.0f - a * a);
 }
 
 void qr_ekf_init(qr_ekf_t *f, const qr_ekf_params_t *prm, const qr_ekf_nominal_t *x0,
@@ -176,12 +189,24 @@ void qr_ekf_init(qr_ekf_t *f, const qr_ekf_params_t *prm, const qr_ekf_nominal_t
   for (int i = 0; i < N; ++i) f->P[i * N + i] = sigma0[i] * sigma0[i];
 }
 
+static void record_history(qr_ekf_t *f) {
+  const uint32_t k = f->hist_n % QR_EKF_HIST;
+  f->hist_t[k] = f->t;
+  memcpy(f->hist_p[k], f->x.p, sizeof f->hist_p[k]);
+  memcpy(f->hist_v[k], f->x.v, sizeof f->hist_v[k]);
+  ++f->hist_n;
+}
+
 void qr_ekf_predict(qr_ekf_t *f, const float gyro[3], const float accel[3], float dt) {
   if (f->have_prev) {
     float *Phi = f->scratch[0], *T = f->scratch[1];
     float Qd[N];
-    qr_ekf_transition(&f->x, f->gyro_prev, f->accel_prev, gyro, accel, dt, Phi);
+    qr_ekf_transition(&f->prm, &f->x, f->gyro_prev, f->accel_prev, gyro, accel, dt, Phi);
     qr_ekf_propagate_nominal(&f->x, f->gyro_prev, f->accel_prev, gyro, accel, f->prm.gravity, dt);
+    /* The drifts' conditional means decay toward zero. */
+    for (int i = 0; i < 3; ++i) f->x.dg[i] *= Phi[(QR_EKF_DG + i) * N + QR_EKF_DG + i];
+    f->x.db *= Phi[QR_EKF_DB * N + QR_EKF_DB];
+    f->t += dt;
 
     /* P = Phi P Phi^T + Qd, then symmetrized. */
     for (int i = 0; i < N; ++i) {
@@ -205,4 +230,179 @@ void qr_ekf_predict(qr_ekf_t *f, const float gyro[3], const float accel[3], floa
   memcpy(f->gyro_prev, gyro, sizeof f->gyro_prev);
   memcpy(f->accel_prev, accel, sizeof f->accel_prev);
   f->have_prev = true;
+  record_history(f);
+}
+
+/* ---- measurement updates ---- */
+
+/* Fuse one scalar measurement z with z_pred + h dx + noise(r), given its innovation
+ * y = z - z_pred against the nominal state. Sequential scalar updates with independent
+ * noise are exact, and need no matrix inverse: K = P h^T / S. f->dx accumulates the
+ * error-state estimate across the components of one update; it is injected at the end. */
+static bool fuse(qr_ekf_t *f, const float h[N], float y, float r, qr_ekf_counts_t *c) {
+  float Ph[N];
+  float hPh = 0.0f, hdx = 0.0f;
+  for (int i = 0; i < N; ++i) {
+    float acc = 0.0f;
+    for (int j = 0; j < N; ++j) acc += f->P[i * N + j] * h[j];
+    Ph[i] = acc;
+  }
+  for (int i = 0; i < N; ++i) {
+    hPh += h[i] * Ph[i];
+    hdx += h[i] * f->dx[i];
+  }
+  const float S = hPh + r;
+  const float e = y - hdx; /* innovation against the estimate so far */
+  const float gate = f->prm.gate_sigma;
+  if (gate > 0.0f && e * e > gate * gate * S) {
+    ++c->rejected;
+    return false;
+  }
+  for (int i = 0; i < N; ++i) f->dx[i] += Ph[i] / S * e;
+  for (int i = 0; i < N; ++i) {
+    for (int j = i; j < N; ++j) {
+      const float v = f->P[i * N + j] - Ph[i] * Ph[j] / S;
+      f->P[i * N + j] = v;
+      f->P[j * N + i] = v;
+    }
+  }
+  ++c->fused;
+  return true;
+}
+
+/* Inject the error-state estimate into the nominal state, then reset it to zero. The
+ * attitude reset turns the covariance with it: P <- G P G^T, G = I - [dth/2]x on the
+ * attitude block (Sola 2017, 7.2). */
+static void inject(qr_ekf_t *f) {
+  const float *dx = f->dx;
+  for (int i = 0; i < 3; ++i) {
+    f->x.p[i] += dx[QR_EKF_P + i];
+    f->x.v[i] += dx[QR_EKF_V + i];
+    f->x.ba[i] += dx[QR_EKF_BA + i];
+    f->x.bg[i] += dx[QR_EKF_BG + i];
+    f->x.dg[i] += dx[QR_EKF_DG + i];
+  }
+  f->x.db += dx[QR_EKF_DB];
+  float dq[4], q[4];
+  qr_quat_exp(dx + QR_EKF_TH, dq);
+  qr_quat_mul(f->x.q, dq, q);
+  qr_quat_normalize(q);
+  memcpy(f->x.q, q, sizeof q);
+  /* The history is where the filter now thinks the vehicle was: shift it too. */
+  const uint32_t n = f->hist_n < QR_EKF_HIST ? f->hist_n : QR_EKF_HIST;
+  for (uint32_t k = 0; k < n; ++k) {
+    for (int i = 0; i < 3; ++i) {
+      f->hist_p[k][i] += dx[QR_EKF_P + i];
+      f->hist_v[k][i] += dx[QR_EKF_V + i];
+    }
+  }
+
+  float half[3] = {0.5f * dx[QR_EKF_TH], 0.5f * dx[QR_EKF_TH + 1], 0.5f * dx[QR_EKF_TH + 2]};
+  float G[9];
+  skew(half, G);
+  for (int i = 0; i < 9; ++i) G[i] = -G[i];
+  G[0] += 1.0f;
+  G[4] += 1.0f;
+  G[8] += 1.0f;
+  float *P = f->P, rows[3][N];
+  for (int i = 0; i < 3; ++i) /* rows: G P */
+    for (int j = 0; j < N; ++j)
+      rows[i][j] = G[3 * i] * P[(QR_EKF_TH) * N + j] + G[3 * i + 1] * P[(QR_EKF_TH + 1) * N + j] +
+                   G[3 * i + 2] * P[(QR_EKF_TH + 2) * N + j];
+  for (int i = 0; i < 3; ++i) memcpy(&P[(QR_EKF_TH + i) * N], rows[i], sizeof rows[i]);
+  for (int j = 0; j < N; ++j) { /* columns: (G P) G^T */
+    float c[3];
+    for (int i = 0; i < 3; ++i)
+      c[i] = P[j * N + QR_EKF_TH] * G[3 * i] + P[j * N + QR_EKF_TH + 1] * G[3 * i + 1] +
+             P[j * N + QR_EKF_TH + 2] * G[3 * i + 2];
+    for (int i = 0; i < 3; ++i) P[j * N + QR_EKF_TH + i] = c[i];
+  }
+  memset(f->dx, 0, sizeof f->dx);
+}
+
+/* The history entry nearest to `age` seconds before the latest sample (the oldest one
+ * kept if the history is shorter). */
+static uint32_t history_at(const qr_ekf_t *f, float age) {
+  const uint32_t n = f->hist_n < QR_EKF_HIST ? f->hist_n : QR_EKF_HIST;
+  const float target = f->t - age;
+  uint32_t best = (f->hist_n - 1u) % QR_EKF_HIST;
+  for (uint32_t back = 0; back < n; ++back) {
+    const uint32_t k = (f->hist_n - 1u - back) % QR_EKF_HIST;
+    best = k;
+    if (f->hist_t[k] <= target + 1e-4f) break;
+  }
+  return best;
+}
+
+int qr_ekf_update_gps(qr_ekf_t *f, const float pos[3], const float vel[3], float age,
+                      const float pos_sigma[3], const float vel_sigma[3]) {
+  const uint32_t rejected = f->gps.rejected;
+  if (f->hist_n == 0) return 0;
+  const uint32_t k = history_at(f, age);
+  /* The fix describes the state `tau` ago. It is compared with the filter's (corrected)
+   * past state, and the measurement rows map today's error state back to then, to first
+   * order in tau, through the error dynamics:
+   *   dv_then = dv_now + tau (R [f]x dth + R dba)
+   *   dp_then = dp_now - tau dv_now + tau^2/2 (R [f]x dth + R dba)
+   * with f the latest bias-corrected specific force. */
+  const float tau = f->t - f->hist_t[k];
+  float R[9], fb[3], Sf[9], RS[9];
+  qr_quat_to_rot(f->x.q, R);
+  for (int i = 0; i < 3; ++i) fb[i] = f->accel_prev[i] - f->x.ba[i];
+  skew(fb, Sf);
+  mat3_mul(R, Sf, RS);
+  const float t2 = 0.5f * tau * tau;
+  memset(f->dx, 0, sizeof f->dx);
+  for (int i = 0; i < 3; ++i) {
+    float h[N] = {0};
+    h[QR_EKF_P + i] = 1.0f;
+    h[QR_EKF_V + i] = -tau;
+    for (int j = 0; j < 3; ++j) {
+      h[QR_EKF_TH + j] = t2 * RS[3 * i + j];
+      h[QR_EKF_BA + j] = t2 * R[3 * i + j];
+    }
+    h[QR_EKF_DG + i] = 1.0f;
+    (void)fuse(f, h, pos[i] - (f->hist_p[k][i] + f->x.dg[i]), pos_sigma[i] * pos_sigma[i], &f->gps);
+  }
+  for (int i = 0; i < 3; ++i) {
+    float h[N] = {0};
+    h[QR_EKF_V + i] = 1.0f;
+    for (int j = 0; j < 3; ++j) {
+      h[QR_EKF_TH + j] = tau * RS[3 * i + j];
+      h[QR_EKF_BA + j] = tau * R[3 * i + j];
+    }
+    (void)fuse(f, h, vel[i] - f->hist_v[k][i], vel_sigma[i] * vel_sigma[i], &f->gps);
+  }
+  inject(f);
+  return (int)(f->gps.rejected - rejected);
+}
+
+int qr_ekf_update_baro(qr_ekf_t *f, float altitude, float sigma) {
+  const uint32_t rejected = f->baro.rejected;
+  memset(f->dx, 0, sizeof f->dx);
+  float h[N] = {0};
+  h[QR_EKF_P + 2] = 1.0f;
+  h[QR_EKF_DB] = 1.0f;
+  (void)fuse(f, h, altitude - (f->x.p[2] + f->x.db), sigma * sigma, &f->baro);
+  inject(f);
+  return (int)(f->baro.rejected - rejected);
+}
+
+int qr_ekf_update_mag(qr_ekf_t *f, const float mag[3], float sigma) {
+  const uint32_t rejected = f->mag.rejected;
+  /* z = R_true^T m = (I - [dth]x) R^T m = R^T m + [R^T m]x dth. */
+  float R[9], Rt[9], mb[3], S[9];
+  qr_quat_to_rot(f->x.q, R);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) Rt[3 * i + j] = R[3 * j + i];
+  mat3_vec(Rt, f->prm.mag_field, mb);
+  skew(mb, S);
+  memset(f->dx, 0, sizeof f->dx);
+  for (int i = 0; i < 3; ++i) {
+    float h[N] = {0};
+    for (int j = 0; j < 3; ++j) h[QR_EKF_TH + j] = S[3 * i + j];
+    (void)fuse(f, h, mag[i] - mb[i], sigma * sigma, &f->mag);
+  }
+  inject(f);
+  return (int)(f->mag.rejected - rejected);
 }
