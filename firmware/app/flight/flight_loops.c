@@ -1,6 +1,7 @@
 #include "flight_loops.h"
 
 #include <math.h>
+#include <string.h>
 
 #include "FreeRTOS.h"
 #include "bridge.h"
@@ -126,6 +127,42 @@ static void record(loop_id_t id, uint32_t release, uint32_t start) {
   loop_stats_record(&s_stats[id], release, start, systime_cycles());
 }
 
+#define TELEM_EVERY 20u /* frames: 50 Hz */
+
+/* Telemetry for the ground station, every TELEM_EVERY frames, from the rate task (the
+ * bridge's only writer). The worst rate-loop step and estimator step of the window. */
+static void send_telemetry(const bridge_sensor_t *frame, const rate_out_t *out, uint32_t rate_cycles) {
+  static uint32_t n, rate_max, seq;
+  if (rate_cycles > rate_max) rate_max = rate_cycles;
+  if (++n < TELEM_EVERY) return;
+  n = 0;
+  const uint32_t per_us = bsp_clocks()->hclk_hz / 1000000u;
+  bridge_telem_t t;
+  memset(&t, 0, sizeof t);
+  t.seq = seq++;
+  t.time_us = frame->time_us;
+  est_out_t e;
+  if (est_get(&e)) {
+    memcpy(t.pos, e.p, sizeof t.pos);
+    memcpy(t.vel, e.v, sizeof t.vel);
+    memcpy(t.q, e.q, sizeof t.q);
+    memcpy(t.pos_sigma, e.pos_sigma, sizeof t.pos_sigma);
+    memcpy(t.att_sigma, e.att_sigma, sizeof t.att_sigma);
+    memcpy(t.gyro_bias, e.bg, sizeof t.gyro_bias);
+    memcpy(t.accel_bias, e.ba, sizeof t.accel_bias);
+    t.est_status = (uint8_t)(BRIDGE_TELEM_RUNNING | (e.armed ? BRIDGE_TELEM_ARMED : 0u));
+    memcpy(t.pos_sp, e.armed ? e.home : e.p, sizeof t.pos_sp);
+  }
+  memcpy(t.rotor_cmd, out->rotor_cmd, sizeof t.rotor_cmd);
+  uint32_t est_cycles, rejected;
+  est_take_window(&est_cycles, &rejected);
+  t.rate_exec_us = (uint16_t)(rate_max / per_us > 0xFFFFu ? 0xFFFFu : rate_max / per_us);
+  t.est_step_us = (uint16_t)(est_cycles / per_us > 0xFFFFu ? 0xFFFFu : est_cycles / per_us);
+  t.rejected = (uint8_t)(rejected > 255u ? 255u : rejected);
+  rate_max = 0;
+  bridge_send_telem(&t);
+}
+
 static void rate_task(void *arg) {
   (void)arg;
   static qr_ctrl_t ctrl;
@@ -217,6 +254,7 @@ static void rate_task(void *arg) {
                                                                 : 1.0f / (float)RATE_HZ;
       last_us = frame.time_us;
       est_step(gyro, accel, dt, &frame);
+      send_telemetry(&frame, &out, systime_cycles() - start);
     }
 
     record(LOOP_RATE, release, start);

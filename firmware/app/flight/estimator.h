@@ -15,7 +15,8 @@
 #include "bridge_proto.h"
 
 typedef struct {
-  float p[3], v[3], q[4], bg[3];
+  float p[3], v[3], q[4], bg[3], ba[3];
+  float pos_sigma[3], att_sigma[3]; /* 1-sigma per axis [m], per body axis [rad] */
   float home[3];
   bool armed; /* home set */
 } est_out_t;
@@ -37,6 +38,9 @@ void est_baro(float altitude_m);
 /* Latest estimate; false until the filter has started. Safe from any task. */
 bool est_get(est_out_t *out);
 void est_get_stats(est_stats_t *out);
+/* For telemetry: the longest estimator step [cycles] and the measurement components
+ * rejected, since the last call. */
+void est_take_window(uint32_t *step_cycles_max, uint32_t *rejected);
 
 /* CPU cycles per call, averaged; run once at boot, before the filter starts. */
 typedef struct {

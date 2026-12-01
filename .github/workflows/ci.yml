@@ -40,6 +40,11 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure -j4
 
+      # The ground station's decoder against the C encoder's golden frame (pure Python, no ROS).
+      - name: Ground-station protocol
+        if: matrix.name == 'release'
+        run: python3 -m unittest discover -s ros2_ws/src/qr_ground/test -v
+
       # Every scenario for both controllers over 50 seeds of sensor noise and turbulence,
       # against the same limits as the unit tests. Fails the job if any run fails.
       - name: Scenario Monte Carlo (50 seeds)

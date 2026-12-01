@@ -9,7 +9,7 @@ A quadrotor flight stack built from scratch. It has:
 - bare-metal STM32F407 firmware, tested on an emulated board in Renode
 - hardware in the loop: the simulator flies that firmware, in lockstep, over a UART link
 
-Under way: a ROS 2 ground station, trajectory planning and failure handling.
+Under way: trajectory planning and failure handling.
 
 The controllers are one heap-free, single-precision C library. The same source runs in the simulator and cross-compiles for a Cortex-M4.
 
@@ -40,8 +40,15 @@ The controllers are one heap-free, single-precision C library. The same source r
   - **Prediction alone was checked first:** the transition matrix matches the nonlinear propagation to 0.2%, and IMU-only drift matches a closed-form budget (12.1 m after 10 s, 91% of the variance from the gyro bias).
 
   Derivation in [docs/ekf.md](docs/ekf.md).
+- **A ROS 2 ground station.** The firmware sends 50 Hz telemetry over its link, as a flight controller does over a radio. The ROS 2 package turns it into standard topics:
+  - odometry carrying the filter's covariance
+  - truth for comparison (from a simulation)
+  - a 3σ uncertainty ellipsoid
+  - diagnostics
+
+  It also provides a Foxglove layout and MCAP recording. The Python decoder is pinned to the C encoder by a shared golden frame, which CI checks.
 - **Testing the emulator too.** A 60 s timing run caught rate-loop latency jumping to 147 µs. Experiments isolated it to how Renode's I2C model synchronises with the CPU, not the firmware. A finer quantum fixed it, and every emulator gap found so far is documented with its workaround.
-- **CI.** Release and ASan/UBSan builds with 188 host tests, an ARM cross-compile with 21 Renode tests, a hardware-in-the-loop run, and a scenario Monte Carlo whose results table is posted to the job summary.
+- **CI.** Release and ASan/UBSan builds with 190 host tests, an ARM cross-compile with 21 Renode tests, a hardware-in-the-loop run, and a scenario Monte Carlo whose results table is posted to the job summary.
 
 ## Architecture
 ```mermaid
@@ -124,6 +131,11 @@ On the firmware the same filter runs in the 1 kHz rate task, at about 19% of the
 
 ![ekf flight](docs/plots/ekf_flight.png)
 
+### Ground station
+The flight controller's telemetry as ROS 2 topics, recorded to MCAP and rendered with the panels of the Foxglove layout ([docs/ground_station.md](docs/ground_station.md)):
+
+![ground station](docs/plots/ground_station.png)
+
 ### Error-state EKF: accurate, and honest about it
 IMU, GPS, barometer and magnetometer: 100 independent realizations of every sensor model, each driving its own filter, on a 60 s figure-8.
 
@@ -164,7 +176,8 @@ Before the updates, the prediction alone. With no measurement updates, IMU dead 
 | Error-state EKF: derivation, IMU propagation in C, drift and NEES checks against the sensor model in CI | ✅ |
 | EKF updates (GPS with latency, barometer, magnetometer), bias and drift estimation; RMSE and NEES gated in CI | ✅ |
 | Flight on the estimated state, in the simulator and on the firmware (EKF in the rate task), gated in CI | ✅ |
-| ROS 2 ground station (Foxglove), minimum-snap trajectories, failure handling | planned |
+| ROS 2 ground station: telemetry from the firmware (or the sim) to topics, Foxglove layout, MCAP recording | ✅ |
+| Minimum-snap trajectories, failure handling | planned |
 
 ## Repository layout
 | Dir | Contents |
@@ -174,7 +187,7 @@ Before the updates, the prediction alone. With no measurement updates, IMU dead 
 | [`matlab/`](matlab/) | Equations of motion, linearization, loop design; generates `qr_ctrl_gains.h` |
 | [`firmware/`](firmware/) | STM32F407 firmware: BSP, FreeRTOS flight loops, IMU and barometer drivers, DMA console and shell, heap-free printf; Renode board and tests |
 | [`estimation/`](estimation/) | Error-state EKF in plain C11: IMU propagation, GPS / barometer / magnetometer updates |
-| [`ros2_ws/`](ros2_ws/) | ROS 2 Lyrical workspace for the ground station (scaffold) |
+| [`ros2_ws/`](ros2_ws/) | ROS 2 Lyrical ground station (`qr_ground`): telemetry to topics, Foxglove layout, recording |
 | [`docs/`](docs/) | Design write-ups and plots |
 | [`scripts/`](scripts/) | Environment setup, plotting, embedded checks |
 
@@ -187,7 +200,7 @@ bash scripts/check_env.sh            # builds a hello-world in each toolchain
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-ctest --test-dir build -j            # 188 tests
+ctest --test-dir build -j            # 190 tests
 ```
 
 Run the simulator and controllers:
@@ -218,11 +231,20 @@ scripts/run_hil.sh --build build -- --scenario step_2m --check   # one flight
 scripts/hil_suite.sh --build build                                 # all four, with a results table
 ```
 
+Ground station (ROS 2; [docs/ground_station.md](docs/ground_station.md)):
+```bash
+(cd ros2_ws && colcon build --packages-select qr_ground) && source ros2_ws/install/setup.bash
+ros2 launch qr_ground ground_station.launch.py          # telemetry node + foxglove_bridge (ws://localhost:8765)
+build/sim/qsim_telemetry --duration 120                 # live source: the estimated figure-8, real time
+scripts/record_flight.sh build/bags/f8 --sim --duration 60 && python3 scripts/plot_bag_dashboard.py build/bags/f8 dash.png
+```
+
 The control design needs MATLAB with the Control System and Symbolic Math toolboxes. `matlab/design_attitude.m` regenerates the gains, margins and reference responses.
 
 ## Documentation
 - [Conventions](docs/conventions.md): frames (ENU / FLU), quaternions, rotor order
 - [Control design](docs/control_design.md): model, loop shaping, C implementation, cascaded vs geometric comparison
+- [Ground station](docs/ground_station.md): telemetry messages, ROS 2 topics, Foxglove, recording
 - [Error-state EKF](docs/ekf.md): derivation, discretization, expected drift, measurement models, GPS latency, accuracy and consistency
 - [Scenario tests](docs/scenarios.md): wind model, scenarios, Monte Carlo results, what they caught
 - [Hardware in the loop](docs/hil.md): lockstep bridge between the simulator and the firmware in Renode, protocol, results

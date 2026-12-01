@@ -174,7 +174,12 @@ void RenodeLink::receive(uint32_t want_seq, int wait_ms, std::optional<bridge_mo
     if (n <= 0) throw std::runtime_error("bridge UART socket closed by Renode");
     for (ssize_t i = 0; i < n; ++i) {
       bridge_msg_t m;
-      if (!bridge_decoder_push(&dec_, buf[i], &m) || m.type != BRIDGE_MSG_MOTOR) continue;
+      if (!bridge_decoder_push(&dec_, buf[i], &m)) continue;
+      if (m.type == BRIDGE_MSG_TELEM) {  // for the ground station: kept, not counted as replies
+        telem_.push_back(m.u.telem);
+        continue;
+      }
+      if (m.type != BRIDGE_MSG_MOTOR) continue;
       ++stats_.frames_received;
       if (m.u.motor.sensor_seq == want_seq) {
         reply = m.u.motor;

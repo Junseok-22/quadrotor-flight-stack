@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "bridge_proto.h"
@@ -61,8 +62,11 @@ class RenodeLink {
   std::optional<bridge_motor_t> step(const bridge_sensor_t& sensor);
   double virtual_time_s() const;
   const Stats& stats() const { return stats_; }
+  // TELEM frames the firmware sent since the last call, oldest first.
+  std::vector<bridge_telem_t> take_telemetry() { return std::exchange(telem_, {}); }
 
  private:
+  std::vector<bridge_telem_t> telem_;
   void run_for(double seconds);
   void feed_sensors(const bridge_sensor_t& s);
   std::string monitor_command(const std::string& line);

@@ -59,6 +59,10 @@ static void put8(wr_t *w, uint8_t v) { w->p[w->n++] = v; }
 static void put32(wr_t *w, uint32_t v) {
   for (int i = 0; i < 4; ++i) put8(w, (uint8_t)(v >> (8 * i)));
 }
+static void put16(wr_t *w, uint16_t v) {
+  put8(w, (uint8_t)v);
+  put8(w, (uint8_t)(v >> 8));
+}
 static void put64(wr_t *w, uint64_t v) {
   put32(w, (uint32_t)v);
   put32(w, (uint32_t)(v >> 32));
@@ -79,6 +83,10 @@ static uint32_t get32(rd_t *r) {
   uint32_t v = 0;
   for (int i = 0; i < 4; ++i) v |= (uint32_t)get8(r) << (8 * i);
   return v;
+}
+static uint16_t get16(rd_t *r) {
+  const uint16_t lo = get8(r);
+  return (uint16_t)(lo | (uint16_t)(get8(r) << 8));
 }
 static uint64_t get64(rd_t *r) {
   const uint64_t lo = get32(r);
@@ -133,6 +141,48 @@ size_t bridge_encode_motor(const bridge_motor_t *m, uint8_t *out, size_t cap) {
   return finish(payload, w.n, out, cap);
 }
 
+static void putv(wr_t *w, const float *v, int n) {
+  for (int i = 0; i < n; ++i) putf(w, v[i]);
+}
+static void getv(rd_t *r, float *v, int n) {
+  for (int i = 0; i < n; ++i) v[i] = getf(r);
+}
+
+size_t bridge_encode_telem(const bridge_telem_t *m, uint8_t *out, size_t cap) {
+  uint8_t payload[BRIDGE_MAX_PAYLOAD];
+  wr_t w = {payload, 0};
+  put8(&w, BRIDGE_MSG_TELEM);
+  put32(&w, m->seq);
+  put64(&w, m->time_us);
+  putv(&w, m->pos, 3);
+  putv(&w, m->vel, 3);
+  putv(&w, m->q, 4);
+  putv(&w, m->pos_sigma, 3);
+  putv(&w, m->att_sigma, 3);
+  putv(&w, m->gyro_bias, 3);
+  putv(&w, m->accel_bias, 3);
+  putv(&w, m->pos_sp, 3);
+  putv(&w, m->rotor_cmd, 4);
+  put16(&w, m->rate_exec_us);
+  put16(&w, m->est_step_us);
+  put8(&w, m->est_status);
+  put8(&w, m->rejected);
+  put8(&w, m->flags);
+  return finish(payload, w.n, out, cap);
+}
+
+size_t bridge_encode_truth(const bridge_truth_t *m, uint8_t *out, size_t cap) {
+  uint8_t payload[BRIDGE_MAX_PAYLOAD];
+  wr_t w = {payload, 0};
+  put8(&w, BRIDGE_MSG_TRUTH);
+  put64(&w, m->time_us);
+  putv(&w, m->pos, 3);
+  putv(&w, m->vel, 3);
+  putv(&w, m->q, 4);
+  putv(&w, m->ref, 3);
+  return finish(payload, w.n, out, cap);
+}
+
 void bridge_decoder_init(bridge_decoder_t *d) { memset(d, 0, sizeof *d); }
 
 static bool parse(const uint8_t *p, size_t n, bridge_msg_t *out) {
@@ -162,6 +212,35 @@ static bool parse(const uint8_t *p, size_t n, bridge_msg_t *out) {
     m->sensor_seq = get32(&r);
     for (int i = 0; i < 4; ++i) m->rotor_cmd[i] = getf(&r);
     m->flags = get8(&r);
+    return true;
+  }
+  if (p[0] == BRIDGE_MSG_TELEM && n == 1u + BRIDGE_TELEM_BODY) {
+    bridge_telem_t *m = &out->u.telem;
+    m->seq = get32(&r);
+    m->time_us = get64(&r);
+    getv(&r, m->pos, 3);
+    getv(&r, m->vel, 3);
+    getv(&r, m->q, 4);
+    getv(&r, m->pos_sigma, 3);
+    getv(&r, m->att_sigma, 3);
+    getv(&r, m->gyro_bias, 3);
+    getv(&r, m->accel_bias, 3);
+    getv(&r, m->pos_sp, 3);
+    getv(&r, m->rotor_cmd, 4);
+    m->rate_exec_us = get16(&r);
+    m->est_step_us = get16(&r);
+    m->est_status = get8(&r);
+    m->rejected = get8(&r);
+    m->flags = get8(&r);
+    return true;
+  }
+  if (p[0] == BRIDGE_MSG_TRUTH && n == 1u + BRIDGE_TRUTH_BODY) {
+    bridge_truth_t *m = &out->u.truth;
+    m->time_us = get64(&r);
+    getv(&r, m->pos, 3);
+    getv(&r, m->vel, 3);
+    getv(&r, m->q, 4);
+    getv(&r, m->ref, 3);
     return true;
   }
   return false;

@@ -4,7 +4,7 @@
 //
 //   qsim_hil [--scenario NAME] [--steps N] [--start-x X] [--noisy] [--gust V]
 //            [--control-port P] [--uart-port P] [--monitor-port P] [--frame-sensors]
-//            [--log out.csv] [--summary out.md] [--check]
+//            [--log out.csv] [--summary out.md] [--check] [--telemetry host:port]
 //
 // Every step sends a SENSOR frame (IMU, barometer, true state), sets the emulated IMU and
 // barometer to the same values (so the firmware's drivers read them; --frame-sensors to
@@ -23,6 +23,8 @@
 //                full sensor models, GPS and magnetometer in the frames, after a 2 s
 //                pre-flight phase in which the filters converge with the vehicle held
 // --check exits non-zero unless the link was lossless and the flight met its limits.
+// --telemetry forwards the firmware's TELEM frames (50 Hz) to the ground station over
+// UDP, with TRUTH frames from the simulation beside them.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -37,6 +39,7 @@
 #include "qsim/quadrotor.hpp"
 #include "qsim/renode_link.hpp"
 #include "qsim/sensors.hpp"
+#include "qsim/telemetry_udp.hpp"
 #include "qsim/wind.hpp"
 
 using namespace qsim;
@@ -112,7 +115,7 @@ int main(int argc, char** argv) {
   RenodeLink::Config link_cfg;
   Scenario sc;
   bool check = false;
-  std::string log_path, summary_path;
+  std::string log_path, summary_path, telemetry_dest;
   // First pass: the scenario preset; later flags override it.
   for (int i = 1; i + 1 < argc; ++i) {
     if (std::string(argv[i]) == "--scenario") sc = preset(argv[i + 1]);
@@ -140,11 +143,12 @@ int main(int argc, char** argv) {
     else if (a == "--log") log_path = next();
     else if (a == "--summary") summary_path = next();
     else if (a == "--check") check = true;
+    else if (a == "--telemetry") telemetry_dest = next();
     else {
       std::fprintf(stderr,
                    "usage: %s [--scenario hover_noisy|step_2m|gust|hover_est] [--steps N] [--start-x X] [--noisy] "
                    "[--gust V] [--control-port P] [--uart-port P] [--monitor-port P] [--frame-sensors] "
-                   "[--log out.csv] [--summary out.md] [--check]\n",
+                   "[--log out.csv] [--summary out.md] [--check] [--telemetry host:port]\n",
                    argv[0]);
       return 2;
     }
@@ -185,6 +189,27 @@ int main(int argc, char** argv) {
   }
 
   RenodeLink link(link_cfg);
+  std::unique_ptr<TelemetryUdp> telemetry;
+  if (!telemetry_dest.empty()) telemetry = std::make_unique<TelemetryUdp>(telemetry_dest);
+  // The firmware's telemetry, as it arrives, and the simulation's truth at 50 Hz.
+  auto forward = [&](long frame_seq, const State& body) {
+    if (!telemetry) return;
+    for (const bridge_telem_t& t : link.take_telemetry()) telemetry->send(t);
+    if (frame_seq % 20 != 0) return;
+    bridge_truth_t tr{};
+    tr.time_us = static_cast<uint64_t>(frame_seq) * 1000u;
+    for (int i = 0; i < 3; ++i) {
+      tr.pos[i] = static_cast<float>(body.p(i));
+      tr.vel[i] = static_cast<float>(body.v(i));
+      tr.ref[i] = static_cast<float>(hold_point(i));
+    }
+    tr.q[0] = static_cast<float>(body.q.w());
+    tr.q[1] = static_cast<float>(body.q.x());
+    tr.q[2] = static_cast<float>(body.q.y());
+    tr.q[3] = static_cast<float>(body.q.z());
+    telemetry->send(tr);
+  };
+
   const double t0_virtual = link.virtual_time_s();
   const auto wall0 = std::chrono::steady_clock::now();
   float pressure = 0.0f;
@@ -246,6 +271,7 @@ int main(int argc, char** argv) {
       fill(s, meas, pre);
       s.flags |= BRIDGE_SENSOR_PREFLIGHT;
       (void)link.step(s);
+      forward(k, pre);
     }
   }
 
@@ -261,6 +287,7 @@ int main(int argc, char** argv) {
     fill(s, meas, state.body);
 
     const std::optional<bridge_motor_t> m = link.step(s);
+    forward(n_pre + k, state.body);
     if (m) {
       for (int i = 0; i < 4; ++i) rotor_pending(i) = m->rotor_cmd[i];
     }

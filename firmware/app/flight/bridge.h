@@ -28,6 +28,9 @@ bool bridge_active(void);
 /* Latest SENSOR frame and the DWT time it was decoded; false if none yet. */
 bool bridge_latest(bridge_sensor_t *out, uint32_t *arrival_cycles);
 void bridge_send_motor(uint32_t sensor_seq, const float rotor_cmd[4]);
+/* Telemetry for the ground station; from the same task as bridge_send_motor (the
+   transmit ring has one producer). */
+void bridge_send_telem(const bridge_telem_t *t);
 void bridge_get_stats(bridge_stats_t *s);
 
 #endif /* BRIDGE_H */

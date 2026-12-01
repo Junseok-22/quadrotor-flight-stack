@@ -124,6 +124,12 @@ void bridge_send_motor(uint32_t sensor_seq, const float rotor_cmd[4]) {
   if (serial_write(&s_link, frame, n) == n) s_frames_tx = s_frames_tx + 1u;
 }
 
+void bridge_send_telem(const bridge_telem_t *t) {
+  uint8_t frame[BRIDGE_MAX_FRAME];
+  const size_t n = bridge_encode_telem(t, frame, sizeof frame);
+  (void)serial_write(&s_link, frame, n);
+}
+
 void bridge_get_stats(bridge_stats_t *s) {
   s->frames_rx = s_dec.frames;
   s->crc_errors = s_dec.crc_errors;

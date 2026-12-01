@@ -10,6 +10,10 @@
 
 #include "bridge_proto.h"
 
+#include <string>
+
+#define GOLDEN_TELEM "03030701010487d61201010101010103803f010102400103404001010280010102bf010380bf0103803f0101010101010101010101010103803e0103803e0127803e6f12033b6f12033b6f12033b6f12833a6f12033ba69b443b0ad723bc0ad723bc0ad723bc01010101010320410103a0410103164404401644048016440ac01644d6012c01030103ece500"
+
 namespace {
 
 using Bytes = std::vector<uint8_t>;
@@ -258,4 +262,70 @@ TEST(BridgeDecoder, RandomBytesNeverCrashOrDecodeAsGarbage) {
   }
   EXPECT_EQ(accepted, 0);
   EXPECT_GT(d.bad_frames + d.crc_errors + d.overflows, 1000u);
+}
+
+// The ground station decodes TELEM and TRUTH in Python (ros2_ws/src/qr_ground); both
+// sides are pinned to these exact frames.
+bridge_telem_t golden_telem() {
+  bridge_telem_t m{};
+  m.seq = 7;
+  m.time_us = 1234567;
+  for (int i = 0; i < 3; ++i) {
+    m.pos[i] = 1.0f + static_cast<float>(i);
+    m.vel[i] = -0.5f * static_cast<float>(i);
+    m.pos_sigma[i] = 0.25f;
+    m.att_sigma[i] = 0.002f;
+    m.gyro_bias[i] = 0.001f * static_cast<float>(i + 1);
+    m.accel_bias[i] = -0.01f;
+    m.pos_sp[i] = 10.0f * static_cast<float>(i);
+  }
+  m.q[0] = 1.0f;
+  for (int i = 0; i < 4; ++i) m.rotor_cmd[i] = 600.0f + static_cast<float>(i);
+  m.rate_exec_us = 470;
+  m.est_step_us = 300;
+  m.est_status = BRIDGE_TELEM_RUNNING | BRIDGE_TELEM_ARMED;
+  m.rejected = 1;
+  return m;
+}
+
+std::string hex(const Bytes& b) {
+  std::string s;
+  char buf[3];
+  for (uint8_t x : b) {
+    std::snprintf(buf, sizeof buf, "%02x", x);
+    s += buf;
+  }
+  return s;
+}
+
+TEST(BridgeMessages, TelemAndTruthRoundTrip) {
+  const bridge_telem_t m = golden_telem();
+  Bytes f(BRIDGE_MAX_FRAME);
+  f.resize(bridge_encode_telem(&m, f.data(), f.size()));
+  bridge_truth_t t{};
+  t.time_us = 99;
+  t.pos[2] = 10.0f;
+  t.q[0] = 1.0f;
+  t.ref[0] = 2.0f;
+  Bytes g(BRIDGE_MAX_FRAME);
+  g.resize(bridge_encode_truth(&t, g.data(), g.size()));
+  f.insert(f.end(), g.begin(), g.end());
+  bridge_decoder_t d;
+  bridge_decoder_init(&d);
+  const auto got = feed(d, f);
+  ASSERT_EQ(got.size(), 2u);
+  ASSERT_EQ(got[0].type, BRIDGE_MSG_TELEM);
+  EXPECT_EQ(std::memcmp(&got[0].u.telem.rotor_cmd, &m.rotor_cmd, sizeof m.rotor_cmd), 0);
+  EXPECT_EQ(got[0].u.telem.rate_exec_us, 470);
+  EXPECT_EQ(got[0].u.telem.est_status, m.est_status);
+  ASSERT_EQ(got[1].type, BRIDGE_MSG_TRUTH);
+  EXPECT_EQ(got[1].u.truth.time_us, 99u);
+  EXPECT_EQ(got[1].u.truth.ref[0], 2.0f);
+}
+
+TEST(BridgeMessages, TelemGoldenFrame) {
+  const bridge_telem_t m = golden_telem();
+  Bytes f(BRIDGE_MAX_FRAME);
+  f.resize(bridge_encode_telem(&m, f.data(), f.size()));
+  EXPECT_EQ(hex(f), GOLDEN_TELEM) << hex(f);
 }

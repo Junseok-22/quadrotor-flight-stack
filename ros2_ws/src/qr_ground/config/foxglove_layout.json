@@ -1,0 +1,60 @@
+{
+  "configById": {
+    "3D!vehicle": {
+      "followTf": "base_link",
+      "followMode": "follow-position",
+      "cameraState": {"distance": 9, "perspective": true, "phi": 55, "thetaOffset": 30, "targetOffset": [0, 0, 0], "fovy": 45, "near": 0.01, "far": 5000},
+      "scene": {"enableStats": false, "backgroundColor": "#f6f6f6"},
+      "transforms": {"frame:base_link": {"visible": true}, "frame:base_link_truth": {"visible": true}},
+      "topics": {
+        "/qr/markers": {"visible": true},
+        "/qr/estimate/path": {"visible": true, "lineWidth": 0.03, "gradient": ["#257de0", "#257de0"]},
+        "/qr/truth/path": {"visible": true, "lineWidth": 0.02, "gradient": ["#666666", "#666666"]},
+        "/qr/setpoint": {"visible": true, "pointSize": 12, "color": "#f47230"},
+        "/qr/reference": {"visible": true, "pointSize": 8, "color": "#191919"}
+      },
+      "layers": {"grid": {"layerId": "foxglove.Grid", "visible": true, "frameLocked": true, "size": 20, "divisions": 20, "position": [0, 0, 0]}}
+    },
+    "Plot!error": {
+      "title": "Estimate - truth [m]",
+      "paths": [
+        {"value": "/qr/error.vector.x", "enabled": true, "timestampMethod": "receiveTime", "color": "#257de0", "label": "x"},
+        {"value": "/qr/error.vector.y", "enabled": true, "timestampMethod": "receiveTime", "color": "#f47230", "label": "y"},
+        {"value": "/qr/error.vector.z", "enabled": true, "timestampMethod": "receiveTime", "color": "#00b894", "label": "z"}
+      ],
+      "showLegend": true
+    },
+    "Plot!sigma": {
+      "title": "Position 1-sigma [m]",
+      "paths": [
+        {"value": "/qr/sigma.vector.x", "enabled": true, "timestampMethod": "receiveTime", "color": "#257de0", "label": "x"},
+        {"value": "/qr/sigma.vector.z", "enabled": true, "timestampMethod": "receiveTime", "color": "#00b894", "label": "z"}
+      ],
+      "showLegend": true
+    },
+    "Plot!motors": {
+      "title": "Rotor commands [rad/s]",
+      "paths": [
+        {"value": "/qr/motors.data[0]", "enabled": true, "timestampMethod": "receiveTime", "label": "FL"},
+        {"value": "/qr/motors.data[1]", "enabled": true, "timestampMethod": "receiveTime", "label": "FR"},
+        {"value": "/qr/motors.data[2]", "enabled": true, "timestampMethod": "receiveTime", "label": "RR"},
+        {"value": "/qr/motors.data[3]", "enabled": true, "timestampMethod": "receiveTime", "label": "RL"}
+      ],
+      "showLegend": true
+    },
+    "DiagnosticSummary!health": {"topicToRender": "/diagnostics", "sortByLevel": true}
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "layout": {
+    "direction": "row",
+    "first": "3D!vehicle",
+    "second": {
+      "direction": "column",
+      "first": {"direction": "row", "first": "Plot!error", "second": "Plot!sigma"},
+      "second": {"direction": "row", "first": "Plot!motors", "second": "DiagnosticSummary!health"},
+      "splitPercentage": 60
+    },
+    "splitPercentage": 50
+  }
+}

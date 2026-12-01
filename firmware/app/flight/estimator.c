@@ -32,6 +32,7 @@ static bool s_started;
 static est_out_t s_out_work;
 static est_stats_t s_stats;
 static float s_launch[3];
+static uint32_t s_window_cycles, s_window_rejected; /* rate task only */
 static volatile bool s_baro_new;
 static volatile float s_baro_alt;
 static StaticQueue_t s_box_ctl;
@@ -110,6 +111,11 @@ void est_step(const float gyro[3], const float accel[3], float dt, const bridge_
   memcpy(o->v, s_ekf.x.v, sizeof o->v);
   memcpy(o->q, s_ekf.x.q, sizeof o->q);
   memcpy(o->bg, s_ekf.x.bg, sizeof o->bg);
+  memcpy(o->ba, s_ekf.x.ba, sizeof o->ba);
+  for (int i = 0; i < 3; ++i) {
+    o->pos_sigma[i] = sqrtf(s_ekf.P[(QR_EKF_P + i) * (QR_EKF_N + 1)]);
+    o->att_sigma[i] = sqrtf(s_ekf.P[(QR_EKF_TH + i) * (QR_EKF_N + 1)]);
+  }
   (void)xQueueOverwrite(s_box, o);
 
   s_stats.gps_fused = s_ekf.gps.fused;
@@ -137,6 +143,15 @@ void est_step(const float gyro[3], const float accel[3], float dt, const bridge_
   }
   const uint32_t c = systime_cycles() - t0;
   if (c > s_stats.cycles_max) s_stats.cycles_max = c;
+  if (c > s_window_cycles) s_window_cycles = c;
+}
+
+void est_take_window(uint32_t *step_cycles_max, uint32_t *rejected) {
+  const uint32_t rej = s_ekf.gps.rejected + s_ekf.mag.rejected + s_ekf.baro.rejected;
+  *step_cycles_max = s_window_cycles;
+  *rejected = rej - s_window_rejected;
+  s_window_cycles = 0;
+  s_window_rejected = rej;
 }
 
 bool est_get(est_out_t *out) { return s_box && xQueuePeek(s_box, out, 0) == pdTRUE; }

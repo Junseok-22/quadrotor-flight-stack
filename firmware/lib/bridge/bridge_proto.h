@@ -17,7 +17,12 @@
  *           which the firmware flies on unless it estimates, and otherwise reports its
  *           estimation error against.
  *   MOTOR   firmware -> simulator, one per rate-loop iteration: rotor speed commands and
- *           the sequence number of the SENSOR frame they were computed from. */
+ *           the sequence number of the SENSOR frame they were computed from.
+ *   TELEM   firmware -> ground station, 50 Hz: the estimate and its uncertainty, the
+ *           biases, the setpoint, the rotor commands, estimator and loop health. On the
+ *           bridge link in the loop; on a telemetry radio in flight.
+ *   TRUTH   simulator -> ground station: the true state and the reference, which only a
+ *           simulation has, for the ground station to show beside the estimate. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -26,7 +31,7 @@
 extern "C" {
 #endif
 
-enum { BRIDGE_MSG_SENSOR = 0x01, BRIDGE_MSG_MOTOR = 0x02 };
+enum { BRIDGE_MSG_SENSOR = 0x01, BRIDGE_MSG_MOTOR = 0x02, BRIDGE_MSG_TELEM = 0x03, BRIDGE_MSG_TRUTH = 0x04 };
 
 #define BRIDGE_SENSOR_IMU (1u << 0)  /* gyro and accel valid */
 #define BRIDGE_SENSOR_BARO (1u << 1) /* pressure and temperature valid */
@@ -61,17 +66,49 @@ typedef struct {
   uint8_t flags;
 } bridge_motor_t;
 
+#define BRIDGE_TELEM_RUNNING (1u << 0) /* estimator started */
+#define BRIDGE_TELEM_ARMED (1u << 1)   /* home set, flying on the estimate */
+
+typedef struct {
+  uint32_t seq;           /* telemetry counter */
+  uint64_t time_us;       /* the SENSOR time it describes */
+  float pos[3], vel[3];   /* estimate, world ENU [m], [m/s] */
+  float q[4];             /* estimate, body -> world */
+  float pos_sigma[3];     /* 1-sigma per axis [m] */
+  float att_sigma[3];     /* 1-sigma per body axis [rad] */
+  float gyro_bias[3];     /* [rad/s] */
+  float accel_bias[3];    /* [m/s^2] */
+  float pos_sp[3];        /* position setpoint, world [m] */
+  float rotor_cmd[4];     /* [rad/s] */
+  uint16_t rate_exec_us;  /* longest rate-loop step since the last TELEM */
+  uint16_t est_step_us;   /* longest estimator step since the last TELEM */
+  uint8_t est_status;     /* BRIDGE_TELEM_* */
+  uint8_t rejected;       /* measurement components gated out since the last TELEM (saturating) */
+  uint8_t flags;
+} bridge_telem_t;
+
+typedef struct {
+  uint64_t time_us;
+  float pos[3], vel[3], q[4]; /* true state */
+  float ref[3];               /* the reference, world [m] */
+} bridge_truth_t;
+
 typedef struct {
   uint8_t type; /* BRIDGE_MSG_* */
   union {
     bridge_sensor_t sensor;
     bridge_motor_t motor;
+    bridge_telem_t telem;
+    bridge_truth_t truth;
   } u;
 } bridge_msg_t;
 
 #define BRIDGE_SENSOR_BODY 125u
 #define BRIDGE_MOTOR_BODY 25u
-#define BRIDGE_MAX_PAYLOAD (1u + BRIDGE_SENSOR_BODY + 2u)
+#define BRIDGE_TELEM_BODY 135u
+#define BRIDGE_TRUTH_BODY 60u
+#define BRIDGE_MAX_BODY 135u
+#define BRIDGE_MAX_PAYLOAD (1u + BRIDGE_MAX_BODY + 2u)
 /* COBS adds one byte per 254 (and one up front); plus the delimiter. */
 #define BRIDGE_MAX_FRAME (BRIDGE_MAX_PAYLOAD + BRIDGE_MAX_PAYLOAD / 254u + 2u)
 
@@ -87,6 +124,8 @@ size_t bridge_cobs_decode(const uint8_t *in, size_t n, uint8_t *out, size_t cap)
  * cap is too small. */
 size_t bridge_encode_sensor(const bridge_sensor_t *m, uint8_t *out, size_t cap);
 size_t bridge_encode_motor(const bridge_motor_t *m, uint8_t *out, size_t cap);
+size_t bridge_encode_telem(const bridge_telem_t *m, uint8_t *out, size_t cap);
+size_t bridge_encode_truth(const bridge_truth_t *m, uint8_t *out, size_t cap);
 
 /* Byte-stream decoder: feed received bytes one at a time. */
 typedef struct {
