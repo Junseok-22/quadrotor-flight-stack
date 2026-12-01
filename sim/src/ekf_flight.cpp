@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "qsim/ekf_drift.hpp"
+#include "qsim/min_snap.hpp"
 #include "qsim/quat.hpp"
 #include "qsim/trajectory.hpp"
 
@@ -17,7 +18,8 @@ RefFn reference(const std::string& trajectory) {
   const Vec3 c(0, 0, 10);
   if (trajectory == "hover") return hold(c);
   if (trajectory == "figure8") return figure8(c, 2.0, 1.0, 8.0);
-  throw std::invalid_argument("trajectory must be hover or figure8");
+  if (trajectory == "minsnap") return traj_ref(plan_figure8(c).to_qr_traj(), c);  // through 8 waypoints
+  throw std::invalid_argument("trajectory must be hover, figure8 or minsnap");
 }
 
 ClosedLoop make_loop(const std::string& trajectory, std::uint64_t seed, bool estimate) {

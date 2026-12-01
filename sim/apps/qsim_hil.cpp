@@ -19,6 +19,8 @@
 //   hover_noisy  4 s hover at the hold point with the full sensor noise model
 //   step_2m      a 2 m step in x (start 2 m short of the hold point), ideal sensors
 //   gust         hover through a 6 m/s, 1-cosine side gust, ideal sensors
+//   figure8_est  a minimum-snap figure-8 (planned here, uploaded to the firmware as TRAJ
+//                frames during pre-flight) flown on the estimate, one lap
 //   hover_est    flying on the estimate: the firmware's own EKF (and the twin's) on the
 //                full sensor models, GPS and magnetometer in the frames, after a 2 s
 //                pre-flight phase in which the filters converge with the vehicle held
@@ -30,11 +32,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
 
 #include "qsim/closed_loop.hpp"
+#include "qsim/min_snap.hpp"
+#include "qsim/trajectory.hpp"
 #include "qsim/csv_logger.hpp"
 #include "qsim/quadrotor.hpp"
 #include "qsim/renode_link.hpp"
@@ -56,6 +61,7 @@ struct Scenario {
   double gust = 0.0;           // side gust amplitude [m/s], from t = 1 s, 0.5 s rise, 1.5 s hold
   bool estimate = false;       // fly on the EKF: GPS and magnetometer in the frames
   double preflight_s = 0.0;    // vehicle held, filters converging, before the flight
+  bool figure8 = false;        // fly the uploaded minimum-snap figure-8 (else hold)
   // Limits (kInf: not gated).
   double max_err = kInf;       // distance from the hold point, after settle_from [m]
   double settle_from = 0.0;    // [s]
@@ -98,8 +104,19 @@ Scenario preset(const std::string& name) {
     s.final_err = 0.30;
     s.max_twin_diff = 0.10;
     s.max_tilt_deg = 5.0;
+  } else if (name == "figure8_est") {
+    s.steps = 0;  // one lap, set once planned
+    s.noisy = true;
+    s.estimate = true;
+    s.preflight_s = 2.0;
+    s.figure8 = true;
+    s.max_err = 0.50;  // from the launch-relative reference: navigation + tracking error
+    s.final_err = 0.50;
+    s.max_twin_diff = 0.10;
+    s.max_tilt_deg = 25.0;
   } else if (name != "custom") {
-    std::fprintf(stderr, "unknown scenario '%s' (hover_noisy, step_2m, gust, hover_est)\n", name.c_str());
+    std::fprintf(stderr, "unknown scenario '%s' (hover_noisy, step_2m, gust, hover_est, figure8_est)\n",
+                 name.c_str());
     std::exit(2);
   }
   return s;
@@ -161,6 +178,18 @@ int main(int argc, char** argv) {
   SensorSuite sensors(sc.noisy ? SensorParams{} : SensorParams::ideal(), 1, dt);
   QuadState state;
   state.body.p = hold_point + Vec3(sc.start_x, 0, 0);
+  // The reference, in the world: a hold, or the figure-8 from the launch point.
+  qr_traj_t traj{};
+  RefFn ref_at = hold(hold_point);
+  if (sc.figure8) {
+    const MinSnapTrajectory plan = plan_figure8(hold_point);
+    traj = plan.to_qr_traj();
+    ref_at = traj_ref(traj, hold_point);
+    if (sc.steps <= 0) sc.steps = std::lround(plan.duration() / dt);
+    state.body.v = ref_at(0.0).v;  // the lap starts moving
+    std::printf("hil: minimum-snap figure-8: %d segments, %.2f s lap, max %.2f m/s, %.2f m/s^2\n", traj.n,
+                plan.duration(), plan.max_speed(), plan.max_accel());
+  }
   state.rotor_speed.setConstant(quad.hover_rotor_speed());
   Vec4 rotor_active = state.rotor_speed, rotor_pending = state.rotor_speed;
 
@@ -172,8 +201,9 @@ int main(int argc, char** argv) {
   twin_cfg.estimate = sc.estimate;
   twin_cfg.estimator_warmup = sc.preflight_s;
   ClosedLoop twin(twin_cfg, params);
-  twin.set_reference(hold(hold_point));
+  twin.set_reference(ref_at);
   twin.state().body.p = state.body.p;
+  twin.state().body.v = state.body.v;
 
   Gust gust;
   gust.t_start = 1.0;
@@ -192,6 +222,7 @@ int main(int argc, char** argv) {
   std::unique_ptr<TelemetryUdp> telemetry;
   if (!telemetry_dest.empty()) telemetry = std::make_unique<TelemetryUdp>(telemetry_dest);
   // The firmware's telemetry, as it arrives, and the simulation's truth at 50 Hz.
+  const auto n_pre = static_cast<long>(std::lround(sc.preflight_s / dt / 100.0)) * 100;
   auto forward = [&](long frame_seq, const State& body) {
     if (!telemetry) return;
     for (const bridge_telem_t& t : link.take_telemetry()) telemetry->send(t);
@@ -201,7 +232,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 3; ++i) {
       tr.pos[i] = static_cast<float>(body.p(i));
       tr.vel[i] = static_cast<float>(body.v(i));
-      tr.ref[i] = static_cast<float>(hold_point(i));
+      tr.ref[i] = static_cast<float>(ref_at(std::max(0.0, static_cast<double>(frame_seq - n_pre) * 1e-3)).p(i));
     }
     tr.q[0] = static_cast<float>(body.q.w());
     tr.q[1] = static_cast<float>(body.q.x());
@@ -255,7 +286,6 @@ int main(int argc, char** argv) {
   // firmware's estimator running; the motor commands are ignored. Exactly the sensor
   // sequence the twin's warm-up draws (ClosedLoop::estimator_warmup), so both filters
   // see the same data.
-  const auto n_pre = static_cast<long>(std::lround(sc.preflight_s / dt / 100.0)) * 100;
   {
     State pre = state.body;
     pre.w.setZero();
@@ -270,6 +300,18 @@ int main(int argc, char** argv) {
       s.time_us = static_cast<uint64_t>(k) * 1000u;
       fill(s, meas, pre);
       s.flags |= BRIDGE_SENSOR_PREFLIGHT;
+      // Upload the trajectory during pre-flight, a segment every 20 steps: each TRAJ frame
+      // follows that step's SENSOR frame within the link's 200 bytes per millisecond.
+      if (traj.n > 0 && k >= 20 && k % 20 == 0 && (k / 20 - 1) < traj.n) {
+        const int i = static_cast<int>(k / 20 - 1);
+        bridge_traj_t m{};
+        m.index = static_cast<uint8_t>(i);
+        m.count = traj.n;
+        m.flags = traj.periodic ? BRIDGE_TRAJ_PERIODIC : 0;
+        m.duration = traj.seg[i].duration;
+        std::memcpy(m.c, traj.seg[i].c, sizeof m.c);
+        link.send_with_next_step(m);
+      }
       (void)link.step(s);
       forward(k, pre);
     }
@@ -296,8 +338,9 @@ int main(int argc, char** argv) {
     twin.step(env);
 
     const double tt = t + dt;
-    const double err = (state.body.p - hold_point).norm();
-    const double twin_err = (twin.state().body.p - hold_point).norm();
+    const Vec3 ref = ref_at(tt).p;
+    const double err = (state.body.p - ref).norm();
+    const double twin_err = (twin.state().body.p - ref).norm();
     const double diff = (state.body.p - twin.state().body.p).norm();
     twin_diff_max = std::max(twin_diff_max, diff);
     tilt_max = std::max(tilt_max, tilt_deg(state.body.q));
@@ -320,7 +363,7 @@ int main(int argc, char** argv) {
   const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
   const RenodeLink::Stats& st = link.stats();
   const double virt = link.virtual_time_s() - t0_virtual;
-  const double final_err = (state.body.p - hold_point).norm();
+  const double final_err = (state.body.p - ref_at(static_cast<double>(sc.steps) * dt).p).norm();
   const double sim_s = static_cast<double>(sc.steps) * dt;
   std::printf("hil: scenario %s: %llu steps (%.3f s simulated, %.3f s virtual, %.1f s wall, %.2fx real time)\n",
               sc.name.c_str(), static_cast<unsigned long long>(st.steps), sim_s, virt, wall, sim_s / wall);
@@ -335,6 +378,11 @@ int main(int argc, char** argv) {
   std::printf("hil: sensors %s, sensor noise %s; wall time per step: run %.2f ms, receive %.2f ms, feed %.2f ms\n",
               link_cfg.monitor_port > 0 ? "fed into the emulated IMU and barometer" : "from the frames only",
               sc.noisy ? "on" : "off", st.run_wall_s * per, st.recv_wall_s * per, st.feed_wall_s * per);
+  if (!st.missing_steps.empty()) {
+    std::printf("hil: unanswered at steps");
+    for (uint32_t k : st.missing_steps) std::printf(" %u", k);
+    std::printf("%s\n", st.missing > st.missing_steps.size() ? " ..." : "");
+  }
   if (!st.late_steps.empty()) {
     std::printf("hil: late at steps");
     for (uint32_t k : st.late_steps) std::printf(" %u", k);

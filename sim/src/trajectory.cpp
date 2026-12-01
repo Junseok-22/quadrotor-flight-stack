@@ -27,6 +27,18 @@ RefFn hold(const Vec3& p, double yaw) {
   };
 }
 
+RefFn traj_ref(const qr_traj_t& tr, const Vec3& origin) {
+  return [tr, origin](double t) {
+    float p[3], v[3], a[3];
+    qr_traj_eval(&tr, static_cast<float>(t), p, v, a);
+    RefSample r;
+    r.p = origin + Vec3(p[0], p[1], p[2]);
+    r.v = Vec3(v[0], v[1], v[2]);
+    r.a = Vec3(a[0], a[1], a[2]);
+    return r;
+  };
+}
+
 RefFn figure8(const Vec3& center, double ax, double ay, double period) {
   const double w = 2.0 * std::numbers::pi / period;
   return [=](double t) {

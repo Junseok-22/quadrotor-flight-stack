@@ -121,12 +121,23 @@ std::string RenodeLink::monitor_command(const std::string& line) {
   return out;
 }
 
-void RenodeLink::feed_sensors(const bridge_sensor_t& s) {
+void RenodeLink::feed_sensors(const bridge_sensor_t& s, const std::vector<uint8_t>& uart_bytes) {
   constexpr double kR2D = 57.29577951308232, kG = 9.80665;
-  char cmd[256];
-  std::snprintf(cmd, sizeof cmd, "python \"feed(%.6f, %.6f, %.6f, %.6f, %.6f, %.6f, %.4f, %.3f)\"",
-                s.gyro[0] * kR2D, s.gyro[1] * kR2D, s.gyro[2] * kR2D, s.accel[0] / kG, s.accel[1] / kG,
-                s.accel[2] / kG, s.pressure_pa / 100.0, static_cast<double>(s.baro_temp_c));
+  char buf[256];
+  std::snprintf(buf, sizeof buf, "feed(%.6f, %.6f, %.6f, %.6f, %.6f, %.6f, %.4f, %.3f)", s.gyro[0] * kR2D,
+                s.gyro[1] * kR2D, s.gyro[2] * kR2D, s.accel[0] / kG, s.accel[1] / kG, s.accel[2] / kG,
+                s.pressure_pa / 100.0, static_cast<double>(s.baro_temp_c));
+  std::string cmd = std::string("python \"") + buf;
+  if (!uart_bytes.empty()) {  // the step's frames, into the UART in the same command
+    static const char* hex = "0123456789abcdef";
+    cmd += "; rx('";
+    for (uint8_t b : uart_bytes) {
+      cmd += hex[b >> 4];
+      cmd += hex[b & 15];
+    }
+    cmd += "')";
+  }
+  cmd += "\"";
   const auto t0 = std::chrono::steady_clock::now();
   const std::string out = monitor_command(cmd);
   stats_.feed_wall_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -191,18 +202,29 @@ void RenodeLink::receive(uint32_t want_seq, int wait_ms, std::optional<bridge_mo
   }
 }
 
+void RenodeLink::send_with_next_step(const bridge_traj_t& t) {
+  uint8_t f[BRIDGE_MAX_FRAME];
+  const size_t n = bridge_encode_traj(&t, f, sizeof f);
+  extra_.insert(extra_.end(), f, f + n);
+}
+
 std::optional<bridge_motor_t> RenodeLink::step(const bridge_sensor_t& in) {
   bridge_sensor_t sensor = in;
-  if (mon_ >= 0) {
-    feed_sensors(sensor);  // in place before the step runs
-    sensor.flags |= BRIDGE_SENSOR_PERIPH;
-  }
+  if (mon_ >= 0) sensor.flags |= BRIDGE_SENSOR_PERIPH;
   uint8_t frame[BRIDGE_MAX_FRAME];
   const size_t n = bridge_encode_sensor(&sensor, frame, sizeof frame);
-  for (size_t sent = 0; sent < n;) {
-    const ssize_t w = ::send(sock_, frame + sent, n - sent, MSG_NOSIGNAL);
-    if (w <= 0) throw std::runtime_error("bridge UART socket: send failed");
-    sent += static_cast<size_t>(w);
+  std::vector<uint8_t> out(frame, frame + n);
+  out.insert(out.end(), extra_.begin(), extra_.end());  // after the SENSOR frame: it isn't delayed
+  extra_.clear();
+  if (mon_ >= 0) {
+    // Sensors and frame bytes in place before the step runs, in one monitor command.
+    feed_sensors(sensor, out);
+  } else {
+    for (size_t sent = 0; sent < out.size();) {
+      const ssize_t w = ::send(sock_, out.data() + sent, out.size() - sent, MSG_NOSIGNAL);
+      if (w <= 0) throw std::runtime_error("bridge UART socket: send failed");
+      sent += static_cast<size_t>(w);
+    }
   }
   ++stats_.frames_sent;
   ++stats_.steps;
@@ -225,6 +247,7 @@ std::optional<bridge_motor_t> RenodeLink::step(const bridge_sensor_t& in) {
     }
   } else {
     ++stats_.missing;
+    if (stats_.missing_steps.size() < 16) stats_.missing_steps.push_back(sensor.seq);
   }
   stats_.crc_errors = dec_.crc_errors;
   stats_.bad_frames = dec_.bad_frames;

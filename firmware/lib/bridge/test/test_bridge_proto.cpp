@@ -329,3 +329,24 @@ TEST(BridgeMessages, TelemGoldenFrame) {
   f.resize(bridge_encode_telem(&m, f.data(), f.size()));
   EXPECT_EQ(hex(f), GOLDEN_TELEM) << hex(f);
 }
+
+TEST(BridgeMessages, TrajRoundTrip) {
+  bridge_traj_t m{};
+  m.index = 3;
+  m.count = 8;
+  m.flags = BRIDGE_TRAJ_PERIODIC;
+  m.duration = 1.25f;
+  for (int ax = 0; ax < 3; ++ax)
+    for (int k = 0; k < 8; ++k) m.c[ax][k] = static_cast<float>(ax * 10 + k) - 0.5f;
+  Bytes f(BRIDGE_MAX_FRAME);
+  f.resize(bridge_encode_traj(&m, f.data(), f.size()));
+  bridge_decoder_t d;
+  bridge_decoder_init(&d);
+  const auto got = feed(d, f);
+  ASSERT_EQ(got.size(), 1u);
+  ASSERT_EQ(got[0].type, BRIDGE_MSG_TRAJ);
+  EXPECT_EQ(got[0].u.traj.index, 3);
+  EXPECT_EQ(got[0].u.traj.count, 8);
+  EXPECT_EQ(got[0].u.traj.duration, 1.25f);
+  EXPECT_EQ(std::memcmp(got[0].u.traj.c, m.c, sizeof m.c), 0);
+}

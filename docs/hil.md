@@ -48,13 +48,14 @@ The gyro reading is at most one IMU sample old. The model, like the chip, latche
 **Cost.** Feeding takes 7–9 ms of wall time per step, and `run_for` another 2.5–25 ms. That stepped call depends heavily on host thread scheduling: it varied tenfold between sessions on the same machine. A HIL flight with fed sensors runs at about 0.04–0.1× real time. Feeding is the obvious thing to speed up, for example by batching steps.
 
 ## Flight suite (CI)
-[`scripts/hil_suite.sh`](../scripts/hil_suite.sh) flies four scenarios. Each runs in a fresh Renode, with the emulated sensors fed every step, alongside an **in-process twin**: the same C controller inside the simulator (`qsim::ClosedLoop`), with the same physics, sensor noise seed and wind. The firmware on the emulated MCU has to fly like its twin, and the CI `hil` job runs the suite on every push.
+[`scripts/hil_suite.sh`](../scripts/hil_suite.sh) flies five scenarios. Each runs in a fresh Renode, with the emulated sensors fed every step, alongside an **in-process twin**: the same C controller inside the simulator (`qsim::ClosedLoop`), with the same physics, sensor noise seed and wind. The firmware on the emulated MCU has to fly like its twin, and the CI `hil` job runs the suite on every push.
 
 | Scenario | Flight | Gated on |
 |---|---|---|
 | `hover_noisy` | 4 s hover with the full sensor noise model (gyro and accelerometer noise and bias, barometer noise and drift) | error < 5 cm; within 5 cm of the twin; tilt < 5° |
 | `step_2m` | a 2 m step in x, from rest | error < 5 cm after 2.5 s; final < 2 cm; within 8 cm of the twin; tilt < 40° |
 | `gust` | hover through a 6 m/s, 1-cosine side gust (0.5 s rise, 1.5 s hold) | peak < 60 cm; final < 30 cm; within 8 cm of the twin; tilt < 30° |
+| `figure8_est` | a **minimum-snap figure-8** planned by the simulator ([trajectory.md](trajectory.md)), uploaded to the firmware as TRAJ frames during pre-flight, and flown for one lap on the firmware's EKF, beside the twin flying the same plan | error from the launch-relative reference < 50 cm; within 10 cm of the twin; tilt < 25° |
 | `hover_est` | **flying on the estimate:** the firmware's own EKF and the twin's, on the full sensor models, GPS and magnetometer in the frames; 2 s of pre-flight frames (vehicle held) let both filters converge, then 4 s of hover relative to home | error from the launch point < 30 cm; within 10 cm of the twin; tilt < 5° |
 
 Every scenario must also be lossless on the link, and the firmware's drivers must read what was fed (see above).
@@ -104,14 +105,14 @@ The true state stands in for the estimator, which comes later, just as in the in
 
 ## Lockstep, step by step
 [RenodeLink](../sim/include/qsim/renode_link.hpp) runs one step as follows:
-1. Send `SENSOR` k over the USART3 socket.
+1. Put `SENSOR` k into the emulated USART3 through Renode's monitor (`rx()` in [hil_feed.py](../firmware/renode/hil_feed.py)), in the same command that sets the emulated sensors, while the emulation is paused. Any uplink frame (a trajectory segment) follows it in the same command. The firmware's replies come back over the USART3 socket.
 2. `run_for(1 ms)` over external control. The bytes reach the emulated USART3 at 2 Mbaud. The firmware's receive interrupt wakes the bridge task at the delimiter, the rate loop runs, and `MOTOR` k goes out by DMA. That's about 0.65 ms of the millisecond.
 3. Read the socket, waiting up to 5 ms of real time for bytes still crossing the host's TCP stack. Keep the `MOTOR` frame that answers k.
 4. If none has arrived, give the emulation 50 µs slices until it does. Count the step as late.
 
 The command for step k drives physics step k+1: the same one-step delay as the in-process closed loop.
 
-**Why some steps are late, and why that's acceptable.** Sending on the socket and calling `run_for` use two different connections into Renode. Now and then, a frame reaches the emulated UART after the millisecond has already started, and its reply misses the step. Late steps never lose data:
+**Why some steps are late, and why that's acceptable.** A few replies still cross the host's TCP stack after the step's real-time wait, and some steps are late for the firmware's own reasons (the switch from tick to frames at step 0). Frames used to be sent over the socket too, a different connection from `run_for`, so now and then one reached the emulated UART after the millisecond had already started. That injection race is gone: frames now go in through the monitor while the emulation is paused. Late steps never lose data:
 - the step still waits for its reply
 - the reply is still applied at the next step
 - the counters report every late step
@@ -147,7 +148,9 @@ Making steps bit-reproducible would need the data to enter through the same orde
 | Renode's STM32 UART model turns BRR into a baud rate assuming an 8 MHz peripheral clock, and paces bytes at that rate | The 2 Mbaud link ran at 382 kbaud: every reply arrived about 2.5 ms late. The console's 115200 baud really ran at 21917. | the board file gives USART2/3 their real 42 MHz clock ([quadrotor_f4_mcu.repl](../firmware/renode/quadrotor_f4_mcu.repl)) |
 | The external-control server accepts a single connection | A port probe used to check that Renode was ready took that connection, and the simulator couldn't connect | the runner waits for Renode's "Listening" log line instead |
 | Renode reads its monitor from stdin and exits at end-of-file | A headless background Renode quit immediately | the monitor goes on a TCP port (`-P`) |
-| Bytes from the socket terminal can enter the UART after a `run_for` has begun | 0.1–0.3% of steps are late | counted and absorbed, as described above |
+| Bytes from the socket terminal can enter the UART after a `run_for` has begun, at host-thread timing | Late steps, and, once the firmware was busy estimating, received bytes lost: up to 1-4% of frames, varying with the host's load | frames go into the UART through the monitor while the emulation is paused: deterministic |
+| A DMA burst to the UART's transmit register while a frame is being received costs a received byte (on silicon, transmit and receive are separate registers) | With telemetry sent after the 0.5 ms estimator step, its 140-byte burst could start inside the next SENSOR frame: a frame lost every few hundred, the same steps every run | the rate task transmits everything right after the command, in the quiet gap between frames (telemetry reports the previous step's estimate) |
+| The UART model doesn't raise ORE | The losses showed up as CRC errors, never as overruns | the firmware counts overruns anyway (silicon does raise ORE), and HIL requires zero; `qsim_hil` lists unanswered steps |
 | The LSM6DSO model latches each new sample on its own 1666 Hz timer, and ignores BDU (block data update), so a sample can land between the low and high byte of one 16-bit output | Caught by the sensor cross-check in CI: one 17.4 dps gyro reading in a noisy hover, exactly 256 LSB off. A near-zero noisy gyro crosses a high-byte boundary all the time. | the board file emulates BDU: reading `OUT_TEMP_L`, where the driver's burst starts, snapshots the output block, and the rest of the burst reads the snapshot. Gyro vs frame is now below one step. |
 
 ## Run it

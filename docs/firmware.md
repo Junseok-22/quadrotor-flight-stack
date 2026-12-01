@@ -292,6 +292,7 @@ The tests found each of these gaps. The firmware is written for the silicon, and
 | SPI transfers and I2C bus bits take no emulated time | — | documented: on silicon the IMU read is ~23 µs and the barometer read ~225 µs |
 | The RCC model doesn't set the software-reset flag | the reset test | the test checks the reboot, not the reported cause |
 | A reset request needs a `reset` macro to reload the image | the reset test | defined when the board boots |
+| The UART model loses a received byte when a DMA burst reaches its transmit register mid-reception, and never raises ORE; socket-terminal bytes can arrive mid-step | the HIL link, once telemetry and the estimator were added (CRC errors, no overruns) | frames injected through the monitor while paused; the rate task transmits right after the command, between frames ([hil.md](hil.md#what-the-emulator-taught-along-the-way)) |
 | The UART model turns BRR into a baud rate assuming an 8 MHz peripheral clock, and paces bytes at that rate: the console's 115200 baud ran at 21917, and the bridge's 2 Mbaud at 382 kbaud | the HIL link: every reply ~2.5 ms late | the board file gives USART2/3 their real 42 MHz clock |
 
 ## The emulated board

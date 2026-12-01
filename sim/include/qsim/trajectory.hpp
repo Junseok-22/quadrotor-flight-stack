@@ -3,6 +3,7 @@
 // imply through differential flatness.
 #include <functional>
 
+#include "qr_traj.h"
 #include "qsim/rigid_body.hpp"
 
 namespace qsim {
@@ -23,6 +24,10 @@ RefFn hold(const Vec3& p, double yaw = 0.0);
 //   x = ax sin(w t),  y = ay sin(2 w t),  w = 2 pi / period
 // Starts at the center with velocity (ax w, 2 ay w, 0) and zero acceleration.
 RefFn figure8(const Vec3& center, double ax, double ay, double period);
+
+// A piecewise-polynomial trajectory (qr_traj, the vehicle's own evaluator) flown from
+// `origin`: the reference starts there.
+RefFn traj_ref(const qr_traj_t& tr, const Vec3& origin);
 
 // Desired attitude for a reference sample: body z along a + g e3, heading = yaw.
 Mat3 flat_attitude(const RefSample& r, double gravity);

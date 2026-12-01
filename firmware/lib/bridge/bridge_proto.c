@@ -183,6 +183,18 @@ size_t bridge_encode_truth(const bridge_truth_t *m, uint8_t *out, size_t cap) {
   return finish(payload, w.n, out, cap);
 }
 
+size_t bridge_encode_traj(const bridge_traj_t *m, uint8_t *out, size_t cap) {
+  uint8_t payload[BRIDGE_MAX_PAYLOAD];
+  wr_t w = {payload, 0};
+  put8(&w, BRIDGE_MSG_TRAJ);
+  put8(&w, m->index);
+  put8(&w, m->count);
+  put8(&w, m->flags);
+  putf(&w, m->duration);
+  for (int ax = 0; ax < 3; ++ax) putv(&w, m->c[ax], 8);
+  return finish(payload, w.n, out, cap);
+}
+
 void bridge_decoder_init(bridge_decoder_t *d) { memset(d, 0, sizeof *d); }
 
 static bool parse(const uint8_t *p, size_t n, bridge_msg_t *out) {
@@ -232,6 +244,15 @@ static bool parse(const uint8_t *p, size_t n, bridge_msg_t *out) {
     m->est_status = get8(&r);
     m->rejected = get8(&r);
     m->flags = get8(&r);
+    return true;
+  }
+  if (p[0] == BRIDGE_MSG_TRAJ && n == 1u + BRIDGE_TRAJ_BODY) {
+    bridge_traj_t *m = &out->u.traj;
+    m->index = get8(&r);
+    m->count = get8(&r);
+    m->flags = get8(&r);
+    m->duration = getf(&r);
+    for (int ax = 0; ax < 3; ++ax) getv(&r, m->c[ax], 8);
     return true;
   }
   if (p[0] == BRIDGE_MSG_TRUTH && n == 1u + BRIDGE_TRUTH_BODY) {

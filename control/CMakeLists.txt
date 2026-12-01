@@ -4,7 +4,8 @@ add_library(qr_ctrl STATIC
   src/qr_ctrl.c
   src/qr_math.c
   src/qr_pos.c
-  src/qr_geom.c)
+  src/qr_geom.c
+  src/qr_traj.c)
 target_include_directories(qr_ctrl PUBLIC include)
 set_target_properties(qr_ctrl PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 # -Wdouble-promotion / -Wfloat-conversion: on a Cortex-M4F any double math is

@@ -18,6 +18,7 @@ typedef struct {
   float p[3], v[3], q[4], bg[3], ba[3];
   float pos_sigma[3], att_sigma[3]; /* 1-sigma per axis [m], per body axis [rad] */
   float home[3];
+  uint64_t arm_time_us; /* simulation time of arming: a trajectory's t = 0 */
   bool armed; /* home set */
 } est_out_t;
 

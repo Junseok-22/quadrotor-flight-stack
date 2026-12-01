@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "bsp.h"
+#include "qr_traj.h"
 #include "queue.h"
 #include "serial.h"
 #include "systime.h"
@@ -39,6 +40,37 @@ typedef struct {
   uint32_t arrival;
 } latest_t;
 
+/* Uploaded trajectory: assembled in the buffer the position loop isn't reading, then
+   published by one index store (no queue: a 1.6 kB copy inside a kernel critical section
+   would hold off the bridge's own receive interrupt). */
+static qr_traj_t s_traj[2];
+static volatile int32_t s_traj_ready = -1; /* buffer to fly; -1: none */
+static volatile uint32_t s_traj_uploads, s_traj_errors;
+
+static void on_traj(const bridge_traj_t *m) {
+  const int32_t w = s_traj_ready == 0 ? 1 : 0;
+  qr_traj_t *t = &s_traj[w];
+  if (m->index == 0) t->n = 0;
+  if (m->index != t->n || m->count > QR_TRAJ_MAX_SEG || m->index >= m->count || !(m->duration > 0.0f)) {
+    t->n = 0; /* out of order or malformed: drop the upload */
+    s_traj_errors = s_traj_errors + 1u;
+    return;
+  }
+  t->seg[m->index].duration = m->duration;
+  memcpy(t->seg[m->index].c, m->c, sizeof t->seg[m->index].c);
+  t->n = (uint8_t)(m->index + 1u);
+  t->periodic = (m->flags & BRIDGE_TRAJ_PERIODIC) != 0;
+  if (t->n == m->count) {
+    s_traj_ready = w;
+    s_traj_uploads = s_traj_uploads + 1u;
+  }
+}
+
+const qr_traj_t *bridge_trajectory(void) {
+  const int32_t i = s_traj_ready;
+  return i < 0 ? 0 : &s_traj[i];
+}
+
 void DMA1_Stream3_IRQHandler(void) { serial_tx_dma_isr(&s_link); }
 void USART3_IRQHandler(void) { serial_usart_isr(&s_link); }
 
@@ -72,7 +104,12 @@ static void bridge_task(void *arg) {
     while ((n = serial_read(&s_link, buf, sizeof buf)) > 0) {
       for (size_t i = 0; i < n; ++i) {
         bridge_msg_t msg;
-        if (!bridge_decoder_push(&s_dec, buf[i], &msg) || msg.type != BRIDGE_MSG_SENSOR) continue;
+        if (!bridge_decoder_push(&s_dec, buf[i], &msg)) continue;
+        if (msg.type == BRIDGE_MSG_TRAJ) {
+          on_traj(&msg.u.traj);
+          continue;
+        }
+        if (msg.type != BRIDGE_MSG_SENSOR) continue;
         if (have_seq && msg.u.sensor.seq != last_seq + 1u) s_seq_gaps = s_seq_gaps + 1u;
         last_seq = msg.u.sensor.seq;
         have_seq = true;
@@ -139,6 +176,8 @@ void bridge_get_stats(bridge_stats_t *s) {
   s->overflows = s_dec.overflows;
   s->rx_dropped = s_link.rxq.dropped;
   s->uart_overruns = s_link.rx_overruns;
+  s->traj_uploads = s_traj_uploads;
+  s->traj_errors = s_traj_errors;
   s->seq_gaps = s_seq_gaps;
   s->frames_tx = s_frames_tx;
   s->tx_dropped_bytes = s_link.txq.dropped;

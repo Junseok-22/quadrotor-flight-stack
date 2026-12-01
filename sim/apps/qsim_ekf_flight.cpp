@@ -2,7 +2,7 @@
 // which runs on the full sensor models; the same seeds flown on the true state are the
 // baseline. Errors split into control (estimate vs reference), navigation (truth vs
 // estimate) and total (truth vs reference).
-//   qsim_ekf_flight [--trajectory hover|figure8] [--duration S] [--seeds N] [--csv trace.csv]
+//   qsim_ekf_flight [--trajectory hover|figure8|minsnap] [--duration S] [--seeds N] [--csv trace.csv]
 // --csv writes the first seed's trace (truth, estimate, reference, truth-fed flight).
 // The CI gate is sim/test/test_ekf_flight.cpp.
 #include <cmath>

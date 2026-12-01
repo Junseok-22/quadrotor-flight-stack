@@ -65,6 +65,10 @@ MAILBOX(s_att_box, att_out_t);
 MAILBOX(s_rate_box, rate_out_t);
 MAILBOX(s_imu_box, lsm6dso_sample_t);
 MAILBOX(s_baro_box, baro_out_t);
+typedef struct {
+  float p[3]; /* the position setpoint being flown, world [m] */
+} ref_out_t;
+MAILBOX(s_ref_box, ref_out_t);
 
 /* The IMU is mounted with its axes on the body axes (x forward, y left, z up). */
 static void imu_to_body(lsm6dso_sample_t *s) { (void)s; }
@@ -151,7 +155,12 @@ static void send_telemetry(const bridge_sensor_t *frame, const rate_out_t *out, 
     memcpy(t.gyro_bias, e.bg, sizeof t.gyro_bias);
     memcpy(t.accel_bias, e.ba, sizeof t.accel_bias);
     t.est_status = (uint8_t)(BRIDGE_TELEM_RUNNING | (e.armed ? BRIDGE_TELEM_ARMED : 0u));
-    memcpy(t.pos_sp, e.armed ? e.home : e.p, sizeof t.pos_sp);
+    ref_out_t ro;
+    if (e.armed && xQueuePeek(s_ref_box, &ro, 0) == pdTRUE) {
+      memcpy(t.pos_sp, ro.p, sizeof t.pos_sp);
+    } else {
+      memcpy(t.pos_sp, e.p, sizeof t.pos_sp);
+    }
   }
   memcpy(t.rotor_cmd, out->rotor_cmd, sizeof t.rotor_cmd);
   uint32_t est_cycles, rejected;
@@ -174,6 +183,7 @@ static void rate_task(void *arg) {
   TickType_t wake = xTaskGetTickCount();
   bool hil = false, preflight = false;
   uint64_t last_us = 0;
+  uint32_t rate_cycles_prev = 0; /* the previous step's whole rate-task time, estimator included */
   for (;;) {
     /* Released by the 1 kHz tick, or in hardware-in-the-loop mode by each SENSOR frame
        (the simulator's gyro sample: on hardware, the IMU's data-ready interrupt). */
@@ -249,12 +259,18 @@ static void rate_task(void *arg) {
     (void)xQueueOverwrite(s_rate_box, &out);
     if (hil) {
       bridge_send_motor(frame.seq, out.rotor_cmd);
+      /* Everything this step transmits goes out together, right after the command, while
+         the link is quiet between SENSOR frames (telemetry then reports the estimate as
+         of the previous step). Sent after the estimator step instead, a TELEM burst can
+         start while the next SENSOR frame is arriving, and in Renode that loses a byte of
+         it: deterministically, with the frame bytes injected while paused. */
+      send_telemetry(&frame, &out, rate_cycles_prev);
       /* Estimation after the command is out: it adds no control latency. */
       const float dt = last_us != 0 && frame.time_us > last_us ? (float)(frame.time_us - last_us) * 1e-6f
                                                                 : 1.0f / (float)RATE_HZ;
       last_us = frame.time_us;
       est_step(gyro, accel, dt, &frame);
-      send_telemetry(&frame, &out, systime_cycles() - start);
+      rate_cycles_prev = systime_cycles() - start;
     }
 
     record(LOOP_RATE, release, start);
@@ -305,11 +321,26 @@ static void position_task(void *arg) {
       gen = s_arm_gen;
       qr_pos_init(&pos, &cfg);
     }
-    /* Flying on the estimate: hold home, where the estimator put the vehicle at arming. */
+    /* Flying on the estimate: from home, where the estimator put the vehicle at arming,
+       hold there, or fly the uploaded trajectory from that moment (its velocity and
+       acceleration as feed-forward). Time is the simulation's, from the latest frame. */
     est_out_t e;
     if (est_get(&e) && e.armed) {
-      for (int i = 0; i < 3; ++i) ref.p[i] = e.home[i];
+      const qr_traj_t *tr = bridge_trajectory();
+      bridge_sensor_t b;
+      float tp[3] = {0.0f, 0.0f, 0.0f}, tv[3] = {0.0f, 0.0f, 0.0f}, ta[3] = {0.0f, 0.0f, 0.0f};
+      if (tr && bridge_latest(&b, 0) && b.time_us >= e.arm_time_us) {
+        (void)qr_traj_eval(tr, (float)(b.time_us - e.arm_time_us) * 1e-6f, tp, tv, ta);
+      }
+      for (int i = 0; i < 3; ++i) {
+        ref.p[i] = e.home[i] + tp[i];
+        ref.v[i] = tv[i];
+        ref.a[i] = ta[i];
+      }
     }
+    ref_out_t ro;
+    for (int i = 0; i < 3; ++i) ro.p[i] = ref.p[i];
+    (void)xQueueOverwrite(s_ref_box, &ro);
 
     float q[4], p[3], v[3];
     vehicle_state(q, p, v);
@@ -361,6 +392,7 @@ void flight_loops_start(lsm6dso_t *imu, lps25hb_t *baro) {
   s_pos_box = xQueueCreateStatic(1, sizeof(pos_out_t), s_pos_box_buf, &s_pos_box_ctl);
   s_att_box = xQueueCreateStatic(1, sizeof(att_out_t), s_att_box_buf, &s_att_box_ctl);
   s_rate_box = xQueueCreateStatic(1, sizeof(rate_out_t), s_rate_box_buf, &s_rate_box_ctl);
+  s_ref_box = xQueueCreateStatic(1, sizeof(ref_out_t), s_ref_box_buf, &s_ref_box_ctl);
   est_init();
 
   /* Start from level hover so no loop ever reads an empty mailbox. */

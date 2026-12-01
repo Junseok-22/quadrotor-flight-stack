@@ -7,6 +7,7 @@
 from System import Decimal
 
 _imu = monitor.Machine['sysbus.spi1.spi1Cs.imu']
+_uart = monitor.Machine['sysbus.usart3']
 _baro = monitor.Machine['sysbus.i2c1.baro']
 
 
@@ -20,3 +21,12 @@ def feed(gx, gy, gz, ax, ay, az, p, t):
     _imu.Temperature = Decimal(t)
     _baro.Pressure = Decimal(p)
     _baro.Temperature = Decimal(t)
+
+
+def rx(hexbytes):
+    """Bytes for the firmware's bridge UART (USART3), queued while the emulation is paused,
+    so they are all in the UART before the step's virtual time runs. (Through the socket
+    terminal, bytes arriving while a step already runs enter at host-thread timing, and a
+    few are lost.)"""
+    for b in bytearray.fromhex(hexbytes):
+        _uart.WriteChar(b)

@@ -17,6 +17,7 @@
 typedef struct {
   uint32_t frames_rx, crc_errors, bad_frames, overflows, rx_dropped, seq_gaps;
   uint32_t uart_overruns; /* bytes the USART lost because the receive interrupt came late */
+  uint32_t traj_uploads, traj_errors; /* complete trajectories received; malformed segments */
   uint32_t frames_tx, tx_dropped_bytes;
   uint32_t rx_frame_us_max;  /* first byte to delimiter: the frame's time on the wire */
   uint32_t wake_us_max;      /* delimiter interrupt to decoded frame */
@@ -33,5 +34,8 @@ void bridge_send_motor(uint32_t sensor_seq, const float rotor_cmd[4]);
    transmit ring has one producer). */
 void bridge_send_telem(const bridge_telem_t *t);
 void bridge_get_stats(bridge_stats_t *s);
+/* The last complete trajectory uploaded (TRAJ messages), or NULL. */
+#include "qr_traj.h"
+const qr_traj_t *bridge_trajectory(void);
 
 #endif /* BRIDGE_H */

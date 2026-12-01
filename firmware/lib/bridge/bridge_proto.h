@@ -22,7 +22,10 @@
  *           biases, the setpoint, the rotor commands, estimator and loop health. On the
  *           bridge link in the loop; on a telemetry radio in flight.
  *   TRUTH   simulator -> ground station: the true state and the reference, which only a
- *           simulation has, for the ground station to show beside the estimate. */
+ *           simulation has, for the ground station to show beside the estimate.
+ *   TRAJ    ground -> firmware: one segment of a piecewise-polynomial trajectory
+ *           (control/include/qr_traj.h), flown from the moment of arming, relative to
+ *           home. A trajectory is complete when segment count-1 has arrived. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -31,7 +34,13 @@
 extern "C" {
 #endif
 
-enum { BRIDGE_MSG_SENSOR = 0x01, BRIDGE_MSG_MOTOR = 0x02, BRIDGE_MSG_TELEM = 0x03, BRIDGE_MSG_TRUTH = 0x04 };
+enum {
+  BRIDGE_MSG_SENSOR = 0x01,
+  BRIDGE_MSG_MOTOR = 0x02,
+  BRIDGE_MSG_TELEM = 0x03,
+  BRIDGE_MSG_TRUTH = 0x04,
+  BRIDGE_MSG_TRAJ = 0x05
+};
 
 #define BRIDGE_SENSOR_IMU (1u << 0)  /* gyro and accel valid */
 #define BRIDGE_SENSOR_BARO (1u << 1) /* pressure and temperature valid */
@@ -93,6 +102,15 @@ typedef struct {
   float ref[3];               /* the reference, world [m] */
 } bridge_truth_t;
 
+#define BRIDGE_TRAJ_PERIODIC (1u << 0)
+
+typedef struct {
+  uint8_t index, count; /* this segment, of how many */
+  uint8_t flags;        /* BRIDGE_TRAJ_* */
+  float duration;       /* [s] */
+  float c[3][8];        /* per axis, in normalized time (qr_traj_seg_t) */
+} bridge_traj_t;
+
 typedef struct {
   uint8_t type; /* BRIDGE_MSG_* */
   union {
@@ -100,6 +118,7 @@ typedef struct {
     bridge_motor_t motor;
     bridge_telem_t telem;
     bridge_truth_t truth;
+    bridge_traj_t traj;
   } u;
 } bridge_msg_t;
 
@@ -107,6 +126,7 @@ typedef struct {
 #define BRIDGE_MOTOR_BODY 25u
 #define BRIDGE_TELEM_BODY 135u
 #define BRIDGE_TRUTH_BODY 60u
+#define BRIDGE_TRAJ_BODY 103u
 #define BRIDGE_MAX_BODY 135u
 #define BRIDGE_MAX_PAYLOAD (1u + BRIDGE_MAX_BODY + 2u)
 /* COBS adds one byte per 254 (and one up front); plus the delimiter. */
@@ -126,6 +146,7 @@ size_t bridge_encode_sensor(const bridge_sensor_t *m, uint8_t *out, size_t cap);
 size_t bridge_encode_motor(const bridge_motor_t *m, uint8_t *out, size_t cap);
 size_t bridge_encode_telem(const bridge_telem_t *m, uint8_t *out, size_t cap);
 size_t bridge_encode_truth(const bridge_truth_t *m, uint8_t *out, size_t cap);
+size_t bridge_encode_traj(const bridge_traj_t *m, uint8_t *out, size_t cap);
 
 /* Byte-stream decoder: feed received bytes one at a time. */
 typedef struct {

@@ -43,7 +43,8 @@ class RenodeLink {
   struct Stats {
     uint64_t steps = 0, frames_sent = 0, frames_received = 0, replies = 0;
     uint64_t late = 0;        // the reply needed extra virtual time
-    std::vector<uint32_t> late_steps;  // the first few, for diagnosis
+    std::vector<uint32_t> late_steps;     // the first few, for diagnosis
+    std::vector<uint32_t> missing_steps;  // likewise
     uint64_t missing = 0;     // no reply at all
     uint64_t stale = 0;       // MOTOR frames answering an earlier SENSOR frame
     uint32_t crc_errors = 0, bad_frames = 0, overflows = 0;
@@ -62,13 +63,16 @@ class RenodeLink {
   std::optional<bridge_motor_t> step(const bridge_sensor_t& sensor);
   double virtual_time_s() const;
   const Stats& stats() const { return stats_; }
+  // A TRAJ frame to the firmware, sent right after the next step's SENSOR frame.
+  void send_with_next_step(const bridge_traj_t& t);
   // TELEM frames the firmware sent since the last call, oldest first.
   std::vector<bridge_telem_t> take_telemetry() { return std::exchange(telem_, {}); }
 
  private:
   std::vector<bridge_telem_t> telem_;
+  std::vector<uint8_t> extra_;
   void run_for(double seconds);
-  void feed_sensors(const bridge_sensor_t& s);
+  void feed_sensors(const bridge_sensor_t& s, const std::vector<uint8_t>& uart_bytes);
   std::string monitor_command(const std::string& line);
   // Decode whatever has arrived (waiting up to wait_ms for the first byte); keeps the
   // MOTOR frame answering want_seq.

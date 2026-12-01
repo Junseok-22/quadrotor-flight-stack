@@ -17,7 +17,7 @@
 namespace qsim {
 
 struct EstFlightConfig {
-  std::string trajectory = "figure8";  // hover | figure8
+  std::string trajectory = "figure8";  // hover | figure8 (analytic) | minsnap (planned, 8 waypoints)
   double duration = 60.0;              // [s]
   int seeds = 20;
   std::uint64_t first_seed = 1;

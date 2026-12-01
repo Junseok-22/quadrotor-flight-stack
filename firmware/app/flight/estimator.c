@@ -89,6 +89,7 @@ void est_step(const float gyro[3], const float accel[3], float dt, const bridge_
   if (s_started && !o->armed && fr && !(fr->flags & BRIDGE_SENSOR_PREFLIGHT)) {
     memcpy(o->home, s_ekf.x.p, sizeof o->home);
     memcpy(s_launch, fr->pos, sizeof s_launch); /* truth: for the error report only */
+    o->arm_time_us = fr->time_us;
     o->armed = true;
   }
   if (!s_started) {
