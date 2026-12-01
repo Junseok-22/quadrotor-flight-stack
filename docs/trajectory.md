@@ -45,7 +45,10 @@ A `TRAJ` message ([bridge_proto.h](../firmware/lib/bridge/bridge_proto.h)) carri
 - **Receiving:** the firmware's bridge task assembles the segments in the buffer the position loop isn't reading, then publishes it with one index store. A 1.6 kB copy through a queue would sit in a kernel critical section and hold off the bridge's own receive interrupt. Malformed or out-of-order segments drop the upload, and are counted.
 - **Flying:** at arming, the position loop starts flying `home + p(t)`, with the plan's velocity and acceleration as feed-forward. Time counts from arming, in the simulation's time.
 
-The `figure8_est` HIL scenario flies one lap this way on the firmware's own EKF, beside the in-process twin flying the same plan through the same C evaluator ([hil.md](hil.md)).
+The `figure8_est` HIL scenario flies one lap this way on the firmware's own EKF, beside the in-process twin flying the same plan through the same C evaluator. In CI:
+- **Upload:** all 8 segments arrived ("trajectories 1/0 bad"), and 10275 of 10275 frames were answered.
+- **Firmware vs twin:** the firmware flew within **2.3 cm** of its twin.
+- **Error from the launch point:** 26 cm for the firmware, 25.7 cm for the twin. That's mostly the navigation error both share ([hil.md](hil.md)).
 
 ## Run it
 ```bash
