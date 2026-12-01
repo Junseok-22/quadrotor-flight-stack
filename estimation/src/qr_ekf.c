@@ -115,9 +115,22 @@ void qr_ekf_propagate_nominal(qr_ekf_nominal_t *x, const float g0[3], const floa
 /* Gauss-Markov drift over dt: decay factor; 1 (a constant) when the drift isn't modelled. */
 static float gm_decay(float sigma, float tau, float dt) { return sigma > 0.0f ? expf(-dt / tau) : 1.0f; }
 
+static void transition_core(const qr_ekf_nominal_t *x, const float g0[3], const float a0[3],
+                            const float g1[3], const float a1[3], float dt, const float decay[4],
+                            float Phi[N * N]);
+
 void qr_ekf_transition(const qr_ekf_params_t *prm, const qr_ekf_nominal_t *x, const float g0[3],
                        const float a0[3], const float g1[3], const float a1[3], float dt,
                        float Phi[N * N]) {
+  float decay[4];
+  for (int i = 0; i < 3; ++i) decay[i] = gm_decay(prm->gps_drift_sigma[i], prm->gps_drift_tau, dt);
+  decay[3] = gm_decay(prm->baro_drift_sigma, prm->baro_drift_tau, dt);
+  transition_core(x, g0, a0, g1, a1, dt, decay, Phi);
+}
+
+static void transition_core(const qr_ekf_nominal_t *x, const float g0[3], const float a0[3],
+                            const float g1[3], const float a1[3], float dt, const float decay[4],
+                            float Phi[N * N]) {
   float w0[3], w1[3], f0[3], f1[3];
   for (int i = 0; i < 3; ++i) {
     w0[i] = g0[i] - x->bg[i];
@@ -159,10 +172,21 @@ void qr_ekf_transition(const qr_ekf_params_t *prm, const qr_ekf_nominal_t *x, co
     for (int j = 0; j < 3; ++j) Phi[(QR_EKF_TH + i) * N + QR_EKF_TH + j] = Rth[3 * j + i];
   }
   put_diag(Phi, QR_EKF_TH, QR_EKF_BG, -dt);
-  for (int i = 0; i < 3; ++i) {
-    Phi[(QR_EKF_DG + i) * N + QR_EKF_DG + i] = gm_decay(prm->gps_drift_sigma[i], prm->gps_drift_tau, dt);
+  for (int i = 0; i < 3; ++i) Phi[(QR_EKF_DG + i) * N + QR_EKF_DG + i] = decay[i];
+  Phi[QR_EKF_DB * N + QR_EKF_DB] = decay[3];
+}
+
+/* Phi's structural non-zeros: which error states each one couples to (docs/ekf.md). */
+static bool phi_nonzero(int i, int k) {
+  const int bi = i / 3 * 3, bk = k / 3 * 3;
+  if (i == k) return true;
+  if (i >= QR_EKF_BA) return false; /* biases and drifts: diagonal only */
+  switch (bi) {
+    case QR_EKF_P: return (bk == QR_EKF_V && k - bk == i - bi) || bk == QR_EKF_TH || bk == QR_EKF_BA;
+    case QR_EKF_V: return bk == QR_EKF_TH || bk == QR_EKF_BA || bk == QR_EKF_BG;
+    case QR_EKF_TH: return bk == QR_EKF_TH || (bk == QR_EKF_BG && k - bk == i - bi);
+    default: return false;
   }
-  Phi[QR_EKF_DB * N + QR_EKF_DB] = gm_decay(prm->baro_drift_sigma, prm->baro_drift_tau, dt);
 }
 
 void qr_ekf_process_noise(const qr_ekf_params_t *prm, float dt, float Qd[N]) {
@@ -187,41 +211,57 @@ void qr_ekf_init(qr_ekf_t *f, const qr_ekf_params_t *prm, const qr_ekf_nominal_t
   f->x = *x0;
   qr_quat_normalize(f->x.q);
   for (int i = 0; i < N; ++i) f->P[i * N + i] = sigma0[i] * sigma0[i];
+  for (int i = 0; i < N; ++i) {
+    f->nzn[i] = 0;
+    for (int k = 0; k < N; ++k) {
+      if (phi_nonzero(i, k)) f->nzc[i][f->nzn[i]++] = (uint8_t)k;
+    }
+  }
 }
 
 static void record_history(qr_ekf_t *f) {
   const uint32_t k = f->hist_n % QR_EKF_HIST;
   f->hist_t[k] = f->t;
-  memcpy(f->hist_p[k], f->x.p, sizeof f->hist_p[k]);
-  memcpy(f->hist_v[k], f->x.v, sizeof f->hist_v[k]);
+  for (int i = 0; i < 3; ++i) {
+    f->hist_p[k][i] = f->x.p[i] - f->corr_p[i];
+    f->hist_v[k][i] = f->x.v[i] - f->corr_v[i];
+  }
   ++f->hist_n;
 }
 
 void qr_ekf_predict(qr_ekf_t *f, const float gyro[3], const float accel[3], float dt) {
   if (f->have_prev) {
     float *Phi = f->scratch[0], *T = f->scratch[1];
-    float Qd[N];
-    qr_ekf_transition(&f->prm, &f->x, f->gyro_prev, f->accel_prev, gyro, accel, dt, Phi);
+    if (dt != f->cached_dt) { /* per-dt constants: no expf on the usual fixed rate */
+      f->cached_dt = dt;
+      for (int i = 0; i < 3; ++i) f->decay[i] = gm_decay(f->prm.gps_drift_sigma[i], f->prm.gps_drift_tau, dt);
+      f->decay[3] = gm_decay(f->prm.baro_drift_sigma, f->prm.baro_drift_tau, dt);
+      qr_ekf_process_noise(&f->prm, dt, f->Qd);
+    }
+    transition_core(&f->x, f->gyro_prev, f->accel_prev, gyro, accel, dt, f->decay, Phi);
     qr_ekf_propagate_nominal(&f->x, f->gyro_prev, f->accel_prev, gyro, accel, f->prm.gravity, dt);
     /* The drifts' conditional means decay toward zero. */
-    for (int i = 0; i < 3; ++i) f->x.dg[i] *= Phi[(QR_EKF_DG + i) * N + QR_EKF_DG + i];
-    f->x.db *= Phi[QR_EKF_DB * N + QR_EKF_DB];
+    for (int i = 0; i < 3; ++i) f->x.dg[i] *= f->decay[i];
+    f->x.db *= f->decay[3];
     f->t += dt;
 
-    /* P = Phi P Phi^T + Qd, then symmetrized. */
+    /* P = Phi P Phi^T + Qd, then symmetrized. Phi has 76 structural non-zeros of 361
+     * (identity blocks, the rotation, the couplings), so both products run over each
+     * row's non-zero columns only: ~2,200 multiply-adds instead of 13,700. */
+    uint8_t(*nzc)[N] = f->nzc;
+    const uint8_t *nzn = f->nzn;
     for (int i = 0; i < N; ++i) {
       for (int j = 0; j < N; ++j) {
         float acc = 0.0f;
-        for (int k = 0; k < N; ++k) acc += Phi[i * N + k] * f->P[k * N + j];
+        for (int m = 0; m < nzn[i]; ++m) acc += Phi[i * N + nzc[i][m]] * f->P[nzc[i][m] * N + j];
         T[i * N + j] = acc;
       }
     }
-    qr_ekf_process_noise(&f->prm, dt, Qd);
     for (int i = 0; i < N; ++i) {
       for (int j = i; j < N; ++j) {
         float acc = 0.0f;
-        for (int k = 0; k < N; ++k) acc += T[i * N + k] * Phi[j * N + k];
-        if (i == j) acc += Qd[i];
+        for (int m = 0; m < nzn[j]; ++m) acc += T[i * N + nzc[j][m]] * Phi[j * N + nzc[j][m]];
+        if (i == j) acc += f->Qd[i];
         f->P[i * N + j] = acc;
         f->P[j * N + i] = acc;
       }
@@ -240,16 +280,22 @@ void qr_ekf_predict(qr_ekf_t *f, const float gyro[3], const float accel[3], floa
  * noise are exact, and need no matrix inverse: K = P h^T / S. f->dx accumulates the
  * error-state estimate across the components of one update; it is injected at the end. */
 static bool fuse(qr_ekf_t *f, const float h[N], float y, float r, qr_ekf_counts_t *c) {
+  /* h has 2-9 non-zeros: P h^T over those columns only. */
+  uint8_t nz[N];
+  int nn = 0;
+  for (int j = 0; j < N; ++j) {
+    if (h[j] != 0.0f) nz[nn++] = (uint8_t)j;
+  }
   float Ph[N];
   float hPh = 0.0f, hdx = 0.0f;
   for (int i = 0; i < N; ++i) {
     float acc = 0.0f;
-    for (int j = 0; j < N; ++j) acc += f->P[i * N + j] * h[j];
+    for (int m = 0; m < nn; ++m) acc += f->P[i * N + nz[m]] * h[nz[m]];
     Ph[i] = acc;
   }
-  for (int i = 0; i < N; ++i) {
-    hPh += h[i] * Ph[i];
-    hdx += h[i] * f->dx[i];
+  for (int m = 0; m < nn; ++m) {
+    hPh += h[nz[m]] * Ph[nz[m]];
+    hdx += h[nz[m]] * f->dx[nz[m]];
   }
   const float S = hPh + r;
   const float e = y - hdx; /* innovation against the estimate so far */
@@ -288,13 +334,11 @@ static void inject(qr_ekf_t *f) {
   qr_quat_mul(f->x.q, dq, q);
   qr_quat_normalize(q);
   memcpy(f->x.q, q, sizeof q);
-  /* The history is where the filter now thinks the vehicle was: shift it too. */
-  const uint32_t n = f->hist_n < QR_EKF_HIST ? f->hist_n : QR_EKF_HIST;
-  for (uint32_t k = 0; k < n; ++k) {
-    for (int i = 0; i < 3; ++i) {
-      f->hist_p[k][i] += dx[QR_EKF_P + i];
-      f->hist_v[k][i] += dx[QR_EKF_V + i];
-    }
+  /* The history is where the filter now thinks the vehicle was: the whole ring moves
+     with the correction (through the running sums it is stored against). */
+  for (int i = 0; i < 3; ++i) {
+    f->corr_p[i] += dx[QR_EKF_P + i];
+    f->corr_v[i] += dx[QR_EKF_V + i];
   }
 
   float half[3] = {0.5f * dx[QR_EKF_TH], 0.5f * dx[QR_EKF_TH + 1], 0.5f * dx[QR_EKF_TH + 2]};
@@ -362,7 +406,7 @@ int qr_ekf_update_gps(qr_ekf_t *f, const float pos[3], const float vel[3], float
       h[QR_EKF_BA + j] = t2 * R[3 * i + j];
     }
     h[QR_EKF_DG + i] = 1.0f;
-    (void)fuse(f, h, pos[i] - (f->hist_p[k][i] + f->x.dg[i]), pos_sigma[i] * pos_sigma[i], &f->gps);
+    (void)fuse(f, h, pos[i] - (f->hist_p[k][i] + f->corr_p[i] + f->x.dg[i]), pos_sigma[i] * pos_sigma[i], &f->gps);
   }
   for (int i = 0; i < 3; ++i) {
     float h[N] = {0};
@@ -371,7 +415,7 @@ int qr_ekf_update_gps(qr_ekf_t *f, const float pos[3], const float vel[3], float
       h[QR_EKF_TH + j] = tau * RS[3 * i + j];
       h[QR_EKF_BA + j] = tau * R[3 * i + j];
     }
-    (void)fuse(f, h, vel[i] - f->hist_v[k][i], vel_sigma[i] * vel_sigma[i], &f->gps);
+    (void)fuse(f, h, vel[i] - (f->hist_v[k][i] + f->corr_v[i]), vel_sigma[i] * vel_sigma[i], &f->gps);
   }
   inject(f);
   return (int)(f->gps.rejected - rejected);
@@ -405,4 +449,28 @@ int qr_ekf_update_mag(qr_ekf_t *f, const float mag[3], float sigma) {
   }
   inject(f);
   return (int)(f->mag.rejected - rejected);
+}
+
+/* ---- initial alignment ---- */
+
+void qr_ekf_align(const float accel[3], const float mag[3], const float mag_field[3], float q[4]) {
+  /* At rest the accelerometer reads R^T g e_z = g [-sin(pitch), sin(roll) cos(pitch),
+   * cos(roll) cos(pitch)] (ZYX Euler angles). */
+  const float roll = atan2f(accel[1], accel[2]);
+  const float pitch = atan2f(-accel[0], sqrtf(accel[1] * accel[1] + accel[2] * accel[2]));
+  /* Level the field reading, Ry(pitch) Rx(roll) m_b = Rz(yaw)^T m_w: its horizontal
+   * direction lags the world field's by the heading. */
+  const float cr = cosf(roll), sr = sinf(roll), cp = cosf(pitch), sp = sinf(pitch);
+  const float my = cr * mag[1] - sr * mag[2];
+  const float mz = sr * mag[1] + cr * mag[2];
+  const float mx = cp * mag[0] + sp * mz;
+  const float yaw = atan2f(mag_field[1], mag_field[0]) - atan2f(my, mx);
+  const float rz[3] = {0.0f, 0.0f, yaw}, ry[3] = {0.0f, pitch, 0.0f}, rx[3] = {roll, 0.0f, 0.0f};
+  float qz[4], qy[4], qx[4], t[4];
+  qr_quat_exp(rz, qz);
+  qr_quat_exp(ry, qy);
+  qr_quat_exp(rx, qx);
+  qr_quat_mul(qz, qy, t);
+  qr_quat_mul(t, qx, q);
+  qr_quat_normalize(q);
 }

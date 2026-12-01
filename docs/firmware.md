@@ -10,7 +10,8 @@ Current state:
   - the LPS25HB barometer over I2C, read at 25 Hz, with altitude from the ISA model
   - a buffered console (DMA transmit, interrupt receive) with a command shell
   - a hardware-in-the-loop bridge: the simulator flies this firmware in lockstep over USART3, setting the emulated IMU and barometer every step so the real SPI and I2C drivers read simulated data ([hil.md](hil.md))
-- **Next:** the error-state EKF, so the loops fly on estimated rather than true state. Until then, the attitude and position loops run on a synthetic hovering state, or on the simulator's true state in the loop.
+  - the error-state EKF ([estimator.c](../firmware/app/flight/estimator.c), [ekf.md](ekf.md#on-the-firmware)), running in the rate task after each motor command, with the outer loops flying on its estimate in the loop (GPS and magnetometer through the bridge)
+- **Without a simulator,** the attitude and position loops run on a synthetic hovering state; with a simulator that sends no GPS, they run on its true state.
 
 ## Layout
 | Dir | Contents |
@@ -23,12 +24,13 @@ Current state:
 | [`rtos/`](../firmware/rtos/) | `FreeRTOSConfig.h` and the kernel hooks |
 | [`lib/loopstats/`](../firmware/lib/loopstats/) | Loop timing statistics (jitter, latency, execution time). Also unit-tested on the host. |
 | [`app/blinky/`](../firmware/app/blinky/) | Bring-up app: boot banner, heartbeat LED, timing check, fault demo |
-| [`app/flight/`](../firmware/app/flight/) | Flight firmware: the control loops and the barometer loop as FreeRTOS tasks, telemetry, the command shell, and the simulator bridge |
+| [`app/flight/`](../firmware/app/flight/) | Flight firmware: the control loops and the barometer loop as FreeRTOS tasks, the estimator, telemetry, the command shell, and the simulator bridge |
 | [`drivers/lsm6dso/`](../firmware/drivers/lsm6dso/) | LSM6DSO IMU driver. Portable, and unit-tested on the host against a fake device. |
 | [`drivers/lps25hb/`](../firmware/drivers/lps25hb/) | LPS25HB barometer driver. Portable, and unit-tested on the host against a fake device. |
 | [`third_party/FreeRTOS-Kernel/`](https://github.com/FreeRTOS/FreeRTOS-Kernel) | FreeRTOS V11.3.3, MIT license (git submodule) |
 | [`renode/`](../firmware/renode/) | Board description, interactive script, and Robot Framework tests |
 | [`../control/`](../control/) | The flight controllers, cross-compiled from the same sources the simulator runs |
+| [`../estimation/`](../estimation/) | The error-state EKF, likewise (built at `-O2`: it runs at 1 kHz) |
 
 ## Boot
 `Reset_Handler` in [startup.c](../firmware/bsp/stm32f407/startup.c) does the following in order:

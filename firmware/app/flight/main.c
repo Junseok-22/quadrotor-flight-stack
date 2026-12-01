@@ -16,6 +16,7 @@
 #include "bsp.h"
 #include "cli.h"
 #include "console.h"
+#include "estimator.h"
 #include "flight_loops.h"
 #include "lsm6dso.h"
 #include "qr_ctrl.h"
@@ -83,6 +84,17 @@ static void print_bridge(void) {
                  " us, wake max %" PRIu32 " us\n",
                  b.frames_rx, b.frames_tx, b.crc_errors, b.bad_frames, b.overflows, b.seq_gaps, b.rx_dropped,
                  b.tx_dropped_bytes, b.rx_frame_us_max, b.wake_us_max);
+  est_stats_t e;
+  est_get_stats(&e);
+  if (e.predicts > 0) {
+    const uint32_t per_us = bsp_clocks()->hclk_hz / 1000000u;
+    console_printf("ekf  predicts %" PRIu32 "  gps %" PRIu32 "/%" PRIu32 " mag %" PRIu32 "/%" PRIu32 " baro %" PRIu32
+                   "/%" PRIu32 " fused/rejected  nav err max %.3f m att %.2f deg  sigma pos %.3f m att %.2f deg  step max %" PRIu32
+                   " us\n",
+                   e.predicts, e.gps_fused, e.gps_rejected, e.mag_fused, e.mag_rejected, e.baro_fused, e.baro_rejected,
+                   (double)e.pos_err_max, (double)e.att_err_max_deg, (double)e.pos_sigma, (double)e.att_sigma_deg,
+                   e.cycles_max / per_us);
+  }
 }
 
 void app_print_stats(void) {
@@ -137,6 +149,11 @@ static void benchmark_controllers(void) {
   console_printf("bench (cycles/call): rate PID+mixer %" PRIu32 ", attitude P %" PRIu32
                  ", position %" PRIu32 ", geometric SO(3)+mixer %" PRIu32 "\n",
                  c[0], c[1], c[2], c[3]);
+  est_bench_t eb;
+  est_benchmark(&eb);
+  console_printf("bench ekf (cycles/call): predict %" PRIu32 ", gps update %" PRIu32 ", mag update %" PRIu32
+                 ", baro update %" PRIu32 "\n",
+                 eb.predict, eb.gps, eb.mag, eb.baro);
 }
 
 static void stress_task(void *arg) {

@@ -30,7 +30,11 @@ bridge_sensor_t sample_sensor(uint32_t seq) {
     s.accel[i] = -9.80665f + static_cast<float>(i);
     s.pos[i] = 10.0f * static_cast<float>(i) + 0.001f;
     s.vel[i] = -0.5f;
+    s.mag[i] = 22.0f * static_cast<float>(i) - 42.0f;
+    s.gps_pos[i] = s.pos[i] + 0.8f;
+    s.gps_vel[i] = 0.25f;
   }
+  s.gps_age = 0.1f;
   s.pressure_pa = 101325.0f;
   s.baro_temp_c = -12.75f;
   s.q[0] = 0.9238795f;
@@ -134,6 +138,10 @@ TEST(BridgeMessages, SensorRoundTripIsBitExact) {
   EXPECT_FLOAT_EQ(got[0].u.sensor.q[2], 0.3826834f);
   EXPECT_FLOAT_EQ(got[0].u.sensor.pressure_pa, 101325.0f);
   EXPECT_EQ(got[0].u.sensor.flags, s.flags);
+  EXPECT_EQ(std::memcmp(&got[0].u.sensor.mag, &s.mag, sizeof s.mag), 0);
+  EXPECT_EQ(std::memcmp(&got[0].u.sensor.gps_pos, &s.gps_pos, sizeof s.gps_pos), 0);
+  EXPECT_EQ(std::memcmp(&got[0].u.sensor.gps_vel, &s.gps_vel, sizeof s.gps_vel), 0);
+  EXPECT_EQ(got[0].u.sensor.gps_age, 0.1f);
 }
 
 TEST(BridgeMessages, MotorRoundTripAndWireLayout) {

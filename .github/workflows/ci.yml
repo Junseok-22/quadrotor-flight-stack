@@ -75,7 +75,7 @@ jobs:
 
       - name: Heap-free, single precision
         run: |
-          scripts/check_embedded.sh build/fw/control/libqr_ctrl.a build/fw/lib/fmt/libqr_fmt.a \
+          scripts/check_embedded.sh build/fw/control/libqr_ctrl.a build/fw/estimation/libqr_ekf.a build/fw/lib/fmt/libqr_fmt.a \
             build/fw/lib/loopstats/libloop_stats.a build/fw/lib/ringbuf/libringbuf.a \
             build/fw/drivers/lsm6dso/libdrv_lsm6dso.a build/fw/drivers/lps25hb/libdrv_lps25hb.a
           scripts/check_embedded.sh --allow-float-promotion build/fw/app/blinky/blinky.elf build/fw/app/flight/flight.elf

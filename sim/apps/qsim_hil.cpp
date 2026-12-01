@@ -19,6 +19,9 @@
 //   hover_noisy  4 s hover at the hold point with the full sensor noise model
 //   step_2m      a 2 m step in x (start 2 m short of the hold point), ideal sensors
 //   gust         hover through a 6 m/s, 1-cosine side gust, ideal sensors
+//   hover_est    flying on the estimate: the firmware's own EKF (and the twin's) on the
+//                full sensor models, GPS and magnetometer in the frames, after a 2 s
+//                pre-flight phase in which the filters converge with the vehicle held
 // --check exits non-zero unless the link was lossless and the flight met its limits.
 #include <algorithm>
 #include <chrono>
@@ -48,6 +51,8 @@ struct Scenario {
   double start_x = 0.0;
   bool noisy = false;
   double gust = 0.0;           // side gust amplitude [m/s], from t = 1 s, 0.5 s rise, 1.5 s hold
+  bool estimate = false;       // fly on the EKF: GPS and magnetometer in the frames
+  double preflight_s = 0.0;    // vehicle held, filters converging, before the flight
   // Limits (kInf: not gated).
   double max_err = kInf;       // distance from the hold point, after settle_from [m]
   double settle_from = 0.0;    // [s]
@@ -81,8 +86,17 @@ Scenario preset(const std::string& name) {
     s.final_err = 0.30; // in-process: 0.20 m, the velocity integrator's slow tail (docs/scenarios.md)
     s.max_twin_diff = 0.08;
     s.max_tilt_deg = 30.0;
+  } else if (name == "hover_est") {
+    s.steps = 4000;
+    s.noisy = true;
+    s.estimate = true;
+    s.preflight_s = 2.0;
+    s.max_err = 0.30;  // from the launch point: navigation error relative to home
+    s.final_err = 0.30;
+    s.max_twin_diff = 0.10;
+    s.max_tilt_deg = 5.0;
   } else if (name != "custom") {
-    std::fprintf(stderr, "unknown scenario '%s' (hover_noisy, step_2m, gust)\n", name.c_str());
+    std::fprintf(stderr, "unknown scenario '%s' (hover_noisy, step_2m, gust, hover_est)\n", name.c_str());
     std::exit(2);
   }
   return s;
@@ -128,7 +142,7 @@ int main(int argc, char** argv) {
     else if (a == "--check") check = true;
     else {
       std::fprintf(stderr,
-                   "usage: %s [--scenario hover_noisy|step_2m|gust] [--steps N] [--start-x X] [--noisy] "
+                   "usage: %s [--scenario hover_noisy|step_2m|gust|hover_est] [--steps N] [--start-x X] [--noisy] "
                    "[--gust V] [--control-port P] [--uart-port P] [--monitor-port P] [--frame-sensors] "
                    "[--log out.csv] [--summary out.md] [--check]\n",
                    argv[0]);
@@ -151,6 +165,8 @@ int main(int argc, char** argv) {
   twin_cfg.controller = Controller::Cascaded;
   twin_cfg.ideal_sensors = !sc.noisy;
   twin_cfg.seed = 1;
+  twin_cfg.estimate = sc.estimate;
+  twin_cfg.estimator_warmup = sc.preflight_s;
   ClosedLoop twin(twin_cfg, params);
   twin.set_reference(hold(hold_point));
   twin.state().body.p = state.body.p;
@@ -176,27 +192,19 @@ int main(int argc, char** argv) {
   double err_max = 0.0, err_sq = 0.0, twin_diff_max = 0.0, tilt_max = 0.0, twin_err_max = 0.0;
   long n_scored = 0;
 
-  for (long k = 0; k < sc.steps; ++k) {
-    const double t = static_cast<double>(k) * dt;
-    Environment env;
-    env.wind_world = gust.at(t);
-    const Truth truth{t, state.body, quad.specific_force(state, env)};
-    const SensorOutput meas = sensors.update(static_cast<uint64_t>(k), truth);
+  // Fill a frame's sensor fields from one tick of the sensor models.
+  auto fill = [&](bridge_sensor_t& s, const SensorOutput& meas, const State& body) {
     if (meas.baro) {
       pressure = static_cast<float>(meas.baro->pressure_pa);
       have_baro = true;
     }
-
-    bridge_sensor_t s{};
-    s.seq = static_cast<uint32_t>(k);
-    s.time_us = static_cast<uint64_t>(std::llround(t * 1e6));
     for (int i = 0; i < 3; ++i) {
       s.gyro[i] = static_cast<float>(meas.imu->gyro(i));
       s.accel[i] = static_cast<float>(meas.imu->accel(i));
-      s.pos[i] = static_cast<float>(state.body.p(i));
-      s.vel[i] = static_cast<float>(state.body.v(i));
+      s.pos[i] = static_cast<float>(body.p(i));
+      s.vel[i] = static_cast<float>(body.v(i));
     }
-    const Quat q = state.body.q.normalized();
+    const Quat q = body.q.normalized();
     s.q[0] = static_cast<float>(q.w());
     s.q[1] = static_cast<float>(q.x());
     s.q[2] = static_cast<float>(q.y());
@@ -204,6 +212,53 @@ int main(int argc, char** argv) {
     s.pressure_pa = pressure;
     s.baro_temp_c = 25.0f;
     s.flags = BRIDGE_SENSOR_IMU | BRIDGE_SENSOR_TRUTH | (have_baro ? BRIDGE_SENSOR_BARO : 0);
+    if (sc.estimate && meas.mag) {
+      for (int i = 0; i < 3; ++i) s.mag[i] = static_cast<float>(meas.mag->field_ut(i));
+      s.flags |= BRIDGE_SENSOR_MAG;
+    }
+    if (sc.estimate && meas.gps) {
+      for (int i = 0; i < 3; ++i) {
+        s.gps_pos[i] = static_cast<float>(meas.gps->pos(i));
+        s.gps_vel[i] = static_cast<float>(meas.gps->vel(i));
+      }
+      s.gps_age = static_cast<float>(meas.gps->t_arrival - meas.gps->t_valid);
+      s.flags |= BRIDGE_SENSOR_GPS;
+    }
+  };
+
+  // Pre-flight: the vehicle held at its start, unaccelerated, the sensors and the
+  // firmware's estimator running; the motor commands are ignored. Exactly the sensor
+  // sequence the twin's warm-up draws (ClosedLoop::estimator_warmup), so both filters
+  // see the same data.
+  const auto n_pre = static_cast<long>(std::lround(sc.preflight_s / dt / 100.0)) * 100;
+  {
+    State pre = state.body;
+    pre.w.setZero();
+    const Vec3 f = pre.q.conjugate() * Vec3(0, 0, params.body.gravity);
+    const Vec3 p0 = pre.p;
+    for (long k = 0; k < n_pre; ++k) {
+      const double t = static_cast<double>(k - n_pre) * dt;
+      pre.p = p0 + t * state.body.v;
+      const SensorOutput meas = sensors.update(static_cast<uint64_t>(k), Truth{t, pre, f});
+      bridge_sensor_t s{};
+      s.seq = static_cast<uint32_t>(k);
+      s.time_us = static_cast<uint64_t>(k) * 1000u;
+      fill(s, meas, pre);
+      s.flags |= BRIDGE_SENSOR_PREFLIGHT;
+      (void)link.step(s);
+    }
+  }
+
+  for (long k = 0; k < sc.steps; ++k) {
+    const double t = static_cast<double>(k) * dt;
+    Environment env;
+    env.wind_world = gust.at(t);
+    const Truth truth{t, state.body, quad.specific_force(state, env)};
+    const SensorOutput meas = sensors.update(static_cast<uint64_t>(k), truth);
+    bridge_sensor_t s{};
+    s.seq = static_cast<uint32_t>(n_pre + k);
+    s.time_us = static_cast<uint64_t>(n_pre + k) * 1000u;
+    fill(s, meas, state.body);
 
     const std::optional<bridge_motor_t> m = link.step(s);
     if (m) {

@@ -25,7 +25,6 @@ struct EkfRunConfig {
   float gate_sigma = 5.0f;
 };
 
-qr_ekf_params_t ekf_params_for(const SensorParams& s, bool model_drifts, float gate_sigma);
 
 struct EkfPoint {
   double t;

@@ -9,7 +9,7 @@ A quadrotor flight stack built from scratch. It has:
 - bare-metal STM32F407 firmware, tested on an emulated board in Renode
 - hardware in the loop: the simulator flies that firmware, in lockstep, over a UART link
 
-Under way: flight on the EKF's estimate (in the simulator and on the firmware), a ROS 2 ground station, trajectory planning and failure handling.
+Under way: a ROS 2 ground station, trajectory planning and failure handling.
 
 The controllers are one heap-free, single-precision C library. The same source runs in the simulator and cross-compiles for a Cortex-M4.
 
@@ -41,7 +41,7 @@ The controllers are one heap-free, single-precision C library. The same source r
 
   Derivation in [docs/ekf.md](docs/ekf.md).
 - **Testing the emulator too.** A 60 s timing run caught rate-loop latency jumping to 147 µs. Experiments isolated it to how Renode's I2C model synchronises with the CPU, not the firmware. A finer quantum fixed it, and every emulator gap found so far is documented with its workaround.
-- **CI.** Release and ASan/UBSan builds with 185 host tests, an ARM cross-compile with 21 Renode tests, a hardware-in-the-loop run, and a scenario Monte Carlo whose results table is posted to the job summary.
+- **CI.** Release and ASan/UBSan builds with 188 host tests, an ARM cross-compile with 21 Renode tests, a hardware-in-the-loop run, and a scenario Monte Carlo whose results table is posted to the job summary.
 
 ## Architecture
 ```mermaid
@@ -61,11 +61,14 @@ flowchart LR
     SENS["Sensors<br/>IMU 1 kHz · mag 100 Hz<br/>baro 50 Hz · GPS 10 Hz"]
     WIND --> PLANT --> SENS
   end
+  EKF["estimation/ — error-state EKF, 19 states<br/>C11, float · IMU propagation<br/>GPS · baro · mag updates"]
   MIX -- "rotor speeds" --> PLANT
-  SENS -- "gyro" --> ATT
-  PLANT -- "pos / vel / attitude<br/>(truth until the EKF)" --> POS
+  SENS -- "gyro − bias" --> ATT
+  SENS -- "IMU · GPS · baro · mag" --> EKF
+  EKF -- "pos / vel / attitude" --> POS
   MATLAB["matlab/<br/>linearize · tune · margins"] -. "qr_ctrl_gains.h" .-> CTRL
-  CTRL -. "same source" .-> FW["firmware/<br/>STM32F407 + FreeRTOS<br/>1 kHz / 250 Hz / 50 Hz tasks<br/>tested in Renode"]
+  CTRL -. "same source" .-> FW
+  EKF -. "same source" .-> FW["firmware/<br/>STM32F407 + FreeRTOS<br/>1 kHz / 250 Hz / 50 Hz tasks<br/>tested in Renode"]
   SIM <== "hardware in the loop:<br/>sensor / motor frames over USART3,<br/>lockstep virtual time" ==> FW
 ```
 
@@ -107,6 +110,20 @@ The firmware on the emulated STM32 flies the simulator's vehicle through its rea
 
 ![hil flights](docs/plots/hil_flights.png)
 
+### Fully estimated flight
+The cascaded controller flies a 60 s figure-8 on the EKF's estimate alone, over 30 seeds. Alignment comes from the accelerometer and magnetometer, the filter converges for 5 s before the flight, and the mission is flown relative to home.
+
+| RMS from 10 s | Horizontal | Vertical |
+|---|---|---|
+| Control: the estimate vs the reference | 9.5 cm (6.5 cm flying on truth) | 2.6 cm |
+| Total: the truth vs the reference, from the launch point | 0.51 m | 0.15 m |
+
+The total is the GPS drift's change over the minute, which nothing on board can see. The closed-loop NEES stays inside its band.
+
+On the firmware the same filter runs in the 1 kHz rate task, at about 19% of the CPU. In the loop, the firmware's own EKF flies within 2 cm of the in-process twin.
+
+![ekf flight](docs/plots/ekf_flight.png)
+
 ### Error-state EKF: accurate, and honest about it
 IMU, GPS, barometer and magnetometer: 100 independent realizations of every sensor model, each driving its own filter, on a 60 s figure-8.
 
@@ -146,7 +163,7 @@ Before the updates, the prediction alone. With no measurement updates, IMU dead 
 | Closed-loop flight on the firmware gated in CI: noisy hover, 2 m step, gust, each against an in-process twin | ✅ |
 | Error-state EKF: derivation, IMU propagation in C, drift and NEES checks against the sensor model in CI | ✅ |
 | EKF updates (GPS with latency, barometer, magnetometer), bias and drift estimation; RMSE and NEES gated in CI | ✅ |
-| Flight on the estimated state, EKF on the firmware | planned |
+| Flight on the estimated state, in the simulator and on the firmware (EKF in the rate task), gated in CI | ✅ |
 | ROS 2 ground station (Foxglove), minimum-snap trajectories, failure handling | planned |
 
 ## Repository layout
@@ -170,7 +187,7 @@ bash scripts/check_env.sh            # builds a hello-world in each toolchain
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-ctest --test-dir build -j            # 185 tests
+ctest --test-dir build -j            # 188 tests
 ```
 
 Run the simulator and controllers:
@@ -181,13 +198,14 @@ build/sim/qsim_scenarios --log-dir logs/ && python3 scripts/plot_scenarios.py lo
 build/sim/qsim_sensors logs/ 8 && python3 scripts/plot_sensors.py logs/ sensors.png
 build/sim/qsim_ekf_drift --csv hover.csv                # EKF prediction-only Monte Carlo (100 runs, 30 s)
 build/sim/qsim_ekf_run --runs 100                       # full EKF Monte Carlo: RMSE and NEES (--white-drifts: the ablation)
+build/sim/qsim_ekf_flight --seeds 30                    # flying on the estimate: control / navigation / total error
 ```
 
 Build the firmware, check it, and run it on the emulated board:
 ```bash
 cmake -S firmware -B build/fw -G Ninja -DCMAKE_TOOLCHAIN_FILE=$PWD/firmware/cmake/arm-none-eabi.cmake
 cmake --build build/fw
-scripts/check_embedded.sh build/fw/control/libqr_ctrl.a build/fw/lib/fmt/libqr_fmt.a
+scripts/check_embedded.sh build/fw/control/libqr_ctrl.a build/fw/estimation/libqr_ekf.a build/fw/lib/fmt/libqr_fmt.a
 scripts/check_embedded.sh --allow-float-promotion build/fw/app/blinky/blinky.elf build/fw/app/flight/flight.elf
 renode -e '$elf=@build/fw/app/flight/flight.elf; include @firmware/renode/quadrotor.resc; start'
 renode-test firmware/renode/tests/*.robot
@@ -197,7 +215,7 @@ Fly the firmware from the simulator (hardware in the loop, in Renode):
 ```bash
 cmake --build build --target qsim_hil
 scripts/run_hil.sh --build build -- --scenario step_2m --check   # one flight
-scripts/hil_suite.sh --build build                                 # all three, with a results table
+scripts/hil_suite.sh --build build                                 # all four, with a results table
 ```
 
 The control design needs MATLAB with the Control System and Symbolic Math toolboxes. `matlab/design_attitude.m` regenerates the gains, margins and reference responses.

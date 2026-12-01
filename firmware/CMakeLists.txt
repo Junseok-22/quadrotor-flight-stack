@@ -34,6 +34,8 @@ include(cmake/firmware.cmake)
 
 # Flight control library, the same sources the sim runs.
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../control ${CMAKE_CURRENT_BINARY_DIR}/control)
+# State estimation, likewise the sim's own sources.
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../estimation ${CMAKE_CURRENT_BINARY_DIR}/estimation)
 
 add_subdirectory(lib/fmt)
 add_subdirectory(lib/loopstats)

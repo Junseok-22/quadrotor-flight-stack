@@ -1,4 +1,4 @@
-"""Day 0 check: numpy + matplotlib work headless (WSL)."""
+"""Environment check: numpy + matplotlib work headless (WSL)."""
 import sys
 
 import matplotlib

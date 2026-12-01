@@ -5,6 +5,7 @@
 #include "FreeRTOS.h"
 #include "bridge.h"
 #include "bsp.h"
+#include "estimator.h"
 #include "qr_ctrl.h"
 #include "qr_math.h"
 #include "qr_pos.h"
@@ -17,7 +18,8 @@
 #define POS_TICKS 20u  /* 50 Hz */
 #define BARO_TICKS 40u /* 25 Hz, the sensor's output rate */
 #define GRAVITY 9.80665f
-#define RATE_STACK 512u /* words */
+#define RATE_STACK 1024u /* words: the estimator runs here too */
+#define ISA_P0_PA 101325.0f /* standard sea level: barometric altitude is world z */
 #define ATT_STACK 384u
 #define POS_STACK 512u
 #define BARO_STACK 384u
@@ -50,6 +52,7 @@ static lsm6dso_t *s_imu;
 static lps25hb_t *s_baro;
 static volatile bool s_baro_zero;
 static hil_sensor_check_t s_check;
+static volatile uint32_t s_arm_gen; /* bumped at arming: the outer loops restart */
 
 #define MAILBOX(name, type)        \
   static StaticQueue_t name##_ctl; \
@@ -93,9 +96,19 @@ static void synthetic_state(float t, float q[4], float gyro[3], float p[3], floa
 
 static float now_s(void) { return (float)xTaskGetTickCount() * (1.0f / (float)RATE_HZ); }
 
-/* Attitude, position and velocity for the outer loops: the simulator's true state in
- * hardware-in-the-loop mode, the synthetic hover otherwise (until the estimator exists). */
+/* Attitude, position and velocity for the outer loops: the estimator's once it runs
+ * (hardware in the loop with GPS and magnetometer), else the simulator's true state, else
+ * the synthetic hover. */
 static void vehicle_state(float q[4], float p[3], float v[3]) {
+  est_out_t e;
+  if (est_get(&e)) {
+    for (int i = 0; i < 4; ++i) q[i] = e.q[i];
+    for (int i = 0; i < 3; ++i) {
+      p[i] = e.p[i];
+      v[i] = e.v[i];
+    }
+    return;
+  }
   bridge_sensor_t b;
   if (bridge_active() && bridge_latest(&b, 0) && (b.flags & BRIDGE_SENSOR_TRUTH)) {
     for (int i = 0; i < 4; ++i) q[i] = b.q[i];
@@ -122,7 +135,8 @@ static void rate_task(void *arg) {
   qr_ctrl_init(&ctrl, &cfg);
 
   TickType_t wake = xTaskGetTickCount();
-  bool hil = false;
+  bool hil = false, preflight = false;
+  uint64_t last_us = 0;
   for (;;) {
     /* Released by the 1 kHz tick, or in hardware-in-the-loop mode by each SENSOR frame
        (the simulator's gyro sample: on hardware, the IMU's data-ready interrupt). */
@@ -141,15 +155,28 @@ static void rate_task(void *arg) {
       release = systime_last_tick_cycles();
     }
     const uint32_t start = systime_cycles();
+    if (hil) {
+      /* Arming, at the end of a pre-flight phase: the controllers start clean, as they
+         would on the ground (no integrator wound up against a vehicle held in place). */
+      const bool pre = (frame.flags & BRIDGE_SENSOR_PREFLIGHT) != 0;
+      if (preflight && !pre) {
+        qr_ctrl_init(&ctrl, &cfg);
+        s_arm_gen = s_arm_gen + 1u;
+      }
+      preflight = pre;
+    }
 
     att_out_t a;
     (void)xQueuePeek(s_att_box, &a, 0);
     qr_ctrl_set_rate_setpoint(&ctrl, a.rate_sp);
-    float gyro[3] = {0.0f, 0.0f, 0.0f};
+    float gyro[3] = {0.0f, 0.0f, 0.0f}, accel[3] = {0.0f, 0.0f, 0.0f};
     const bool from_frame = hil && !(frame.flags & BRIDGE_SENSOR_PERIPH);
     if (from_frame) {
       if (frame.flags & BRIDGE_SENSOR_IMU) {
-        for (int i = 0; i < 3; ++i) gyro[i] = frame.gyro[i];
+        for (int i = 0; i < 3; ++i) {
+          gyro[i] = frame.gyro[i];
+          accel[i] = frame.accel[i];
+        }
       }
     } else {
       /* The IMU over SPI: the board's sensor, or in the loop the emulated one the
@@ -157,7 +184,10 @@ static void rate_task(void *arg) {
       lsm6dso_sample_t imu;
       if (s_imu && lsm6dso_read(s_imu, &imu) == LSM6DSO_OK) {
         imu_to_body(&imu);
-        for (int i = 0; i < 3; ++i) gyro[i] = imu.gyro[i];
+        for (int i = 0; i < 3; ++i) {
+          gyro[i] = imu.gyro[i];
+          accel[i] = imu.accel[i];
+        }
         (void)xQueueOverwrite(s_imu_box, &imu);
         if (hil && (frame.flags & BRIDGE_SENSOR_IMU)) {
           static float prev[3];
@@ -173,9 +203,21 @@ static void rate_task(void *arg) {
       }
     }
     rate_out_t out;
-    qr_ctrl_rate_step(&ctrl, gyro, a.thrust, out.rotor_cmd);
+    est_out_t est;
+    float rate[3] = {gyro[0], gyro[1], gyro[2]};
+    if (est_get(&est)) {
+      for (int i = 0; i < 3; ++i) rate[i] -= est.bg[i]; /* the estimated gyro bias */
+    }
+    qr_ctrl_rate_step(&ctrl, rate, a.thrust, out.rotor_cmd);
     (void)xQueueOverwrite(s_rate_box, &out);
-    if (hil) bridge_send_motor(frame.seq, out.rotor_cmd);
+    if (hil) {
+      bridge_send_motor(frame.seq, out.rotor_cmd);
+      /* Estimation after the command is out: it adds no control latency. */
+      const float dt = last_us != 0 && frame.time_us > last_us ? (float)(frame.time_us - last_us) * 1e-6f
+                                                                : 1.0f / (float)RATE_HZ;
+      last_us = frame.time_us;
+      est_step(gyro, accel, dt, &frame);
+    }
 
     record(LOOP_RATE, release, start);
   }
@@ -215,11 +257,21 @@ static void position_task(void *arg) {
   cfg.dt = (float)POS_TICKS / (float)RATE_HZ;
   qr_pos_init(&pos, &cfg);
   qr_ref_t ref = {{0.0f, 0.0f, 10.0f}, {0}, {0}, 0.0f, {0}, {0}};
+  uint32_t gen = 0;
 
   TickType_t wake = xTaskGetTickCount();
   for (;;) {
     vTaskDelayUntil(&wake, POS_TICKS);
     const uint32_t start = systime_cycles(), release = systime_last_tick_cycles();
+    if (gen != s_arm_gen) { /* armed: start clean */
+      gen = s_arm_gen;
+      qr_pos_init(&pos, &cfg);
+    }
+    /* Flying on the estimate: hold home, where the estimator put the vehicle at arming. */
+    est_out_t e;
+    if (est_get(&e) && e.armed) {
+      for (int i = 0; i < 3; ++i) ref.p[i] = e.home[i];
+    }
 
     float q[4], p[3], v[3];
     vehicle_state(q, p, v);
@@ -251,6 +303,7 @@ static void baro_task(void *arg) {
       out.p0_pa = p0;
       out.altitude_m = p0 > 0.0f ? lps25hb_altitude_m(out.s.pressure_pa, p0) : 0.0f;
       (void)xQueueOverwrite(s_baro_box, &out);
+      est_baro(lps25hb_altitude_m(out.s.pressure_pa, ISA_P0_PA));
       if (have_truth && (truth.flags & BRIDGE_SENSOR_PERIPH) && p0 > 0.0f) {
         const float err = fabsf(out.altitude_m - (truth.pos[2] - z0));
         if (err > s_check.baro_alt_err_max_m) s_check.baro_alt_err_max_m = err;
@@ -270,6 +323,7 @@ void flight_loops_start(lsm6dso_t *imu, lps25hb_t *baro) {
   s_pos_box = xQueueCreateStatic(1, sizeof(pos_out_t), s_pos_box_buf, &s_pos_box_ctl);
   s_att_box = xQueueCreateStatic(1, sizeof(att_out_t), s_att_box_buf, &s_att_box_ctl);
   s_rate_box = xQueueCreateStatic(1, sizeof(rate_out_t), s_rate_box_buf, &s_rate_box_ctl);
+  est_init();
 
   /* Start from level hover so no loop ever reads an empty mailbox. */
   qr_pos_config_t pcfg;

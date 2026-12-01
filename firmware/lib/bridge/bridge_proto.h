@@ -12,9 +12,10 @@
  * their own layout. A frame whose length doesn't match its type is rejected.
  *
  * Messages:
- *   SENSOR  simulator -> firmware, one per simulation step: IMU, barometer, and the true
- *           state (attitude, position, velocity) the outer loops use until the
- *           estimator exists.
+ *   SENSOR  simulator -> firmware, one per simulation step: IMU, barometer, magnetometer,
+ *           GPS (when a fix arrives), and the true state (attitude, position, velocity),
+ *           which the firmware flies on unless it estimates, and otherwise reports its
+ *           estimation error against.
  *   MOTOR   firmware -> simulator, one per rate-loop iteration: rotor speed commands and
  *           the sequence number of the SENSOR frame they were computed from. */
 #include <stdbool.h>
@@ -33,6 +34,11 @@ enum { BRIDGE_MSG_SENSOR = 0x01, BRIDGE_MSG_MOTOR = 0x02 };
 /* The IMU and barometer values are also in the emulated sensors: read them through the
    drivers (the frame's copies serve as a check). */
 #define BRIDGE_SENSOR_PERIPH (1u << 3)
+#define BRIDGE_SENSOR_MAG (1u << 4)   /* mag valid (a new sample) */
+#define BRIDGE_SENSOR_GPS (1u << 5)   /* gps_pos, gps_vel, gps_age valid (a new fix) */
+/* Before the flight: the vehicle held at its start (the estimator converges; the
+   simulator ignores the motor commands). The first frame without it arms. */
+#define BRIDGE_SENSOR_PREFLIGHT (1u << 6)
 
 typedef struct {
   uint32_t seq;           /* simulation step */
@@ -42,6 +48,9 @@ typedef struct {
   float pressure_pa, baro_temp_c;
   float q[4];             /* true attitude, body -> world, Hamilton [w x y z] */
   float pos[3], vel[3];   /* true position [m] and velocity [m/s], world ENU */
+  float mag[3];           /* magnetic field [uT], body FLU */
+  float gps_pos[3], gps_vel[3]; /* GPS fix, world ENU [m], [m/s] */
+  float gps_age;          /* how long before this frame the fix was valid [s] */
   uint8_t flags;          /* BRIDGE_SENSOR_* */
 } bridge_sensor_t;
 
@@ -60,7 +69,7 @@ typedef struct {
   } u;
 } bridge_msg_t;
 
-#define BRIDGE_SENSOR_BODY 85u
+#define BRIDGE_SENSOR_BODY 125u
 #define BRIDGE_MOTOR_BODY 25u
 #define BRIDGE_MAX_PAYLOAD (1u + BRIDGE_SENSOR_BODY + 2u)
 /* COBS adds one byte per 254 (and one up front); plus the delimiter. */

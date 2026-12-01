@@ -26,24 +26,6 @@ double nees(const MatN& P, const VecN& dx, int i0, int n) {
 
 }  // namespace
 
-qr_ekf_params_t ekf_params_for(const SensorParams& s, bool model_drifts, float gate_sigma) {
-  qr_ekf_params_t p{};
-  p.gyro_noise = static_cast<float>(s.imu.gyro_noise_density);
-  p.accel_noise = static_cast<float>(s.imu.accel_noise_density);
-  p.gyro_bias_rw = static_cast<float>(s.imu.gyro_bias_random_walk);
-  p.accel_bias_rw = static_cast<float>(s.imu.accel_bias_random_walk);
-  p.gravity = static_cast<float>(QuadParams{}.body.gravity);
-  if (model_drifts) {
-    to_f(s.gps.pos_drift_sigma, p.gps_drift_sigma);
-    p.gps_drift_tau = static_cast<float>(s.gps.pos_drift_tau);
-    p.baro_drift_sigma = static_cast<float>(s.baro.drift_sigma);
-    p.baro_drift_tau = static_cast<float>(s.baro.drift_tau);
-  }
-  to_f(s.mag.field_world, p.mag_field);
-  p.gate_sigma = gate_sigma;
-  return p;
-}
-
 EkfRunResult run_ekf(const EkfRunConfig& cfg) {
   const std::vector<Truth> truth = fly_truth(cfg.trajectory, cfg.duration);
   const double dt = 1e-3;

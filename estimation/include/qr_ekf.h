@@ -62,6 +62,14 @@ typedef struct {
    * with the state at every update: where the filter now thinks the vehicle was. */
   float hist_t[QR_EKF_HIST], hist_p[QR_EKF_HIST][3], hist_v[QR_EKF_HIST][3];
   uint32_t hist_n;
+  /* The history is stored net of the corrections injected so far (corr_p, corr_v):
+     an entry plus today's sums is the corrected past state, without touching the ring
+     at every update. */
+  float corr_p[3], corr_v[3];
+  /* Phi's structural non-zeros per row (fixed by the error-state layout), and the
+     per-dt constants (Gauss-Markov decays, process noise), recomputed when dt changes. */
+  uint8_t nzc[QR_EKF_N][QR_EKF_N], nzn[QR_EKF_N];
+  float cached_dt, decay[4], Qd[QR_EKF_N];
   qr_ekf_counts_t gps, baro, mag;
   float dx[QR_EKF_N];                            /* error-state estimate during an update */
   float scratch[2][QR_EKF_N * QR_EKF_N];         /* Phi and Phi P, kept here rather than on the stack */
@@ -90,6 +98,11 @@ int qr_ekf_update_baro(qr_ekf_t *f, float altitude, float sigma);
 
 /* Magnetometer, body frame [uT]: R^T mag_field + white noise (hard iron removed). */
 int qr_ekf_update_mag(qr_ekf_t *f, const float mag[3], float sigma);
+
+/* Initial attitude from one accelerometer and one magnetometer sample, the vehicle at rest
+ * or unaccelerated: tilt from gravity, heading from the levelled field against mag_field
+ * (world ENU). */
+void qr_ekf_align(const float accel[3], const float mag[3], const float mag_field[3], float q[4]);
 
 /* ---- The pieces, exposed for tests ---- */
 

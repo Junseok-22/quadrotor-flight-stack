@@ -112,7 +112,7 @@ Every row except the noisy roll step is a test in [sim/test/test_closed_loop.cpp
 ## Position control: cascaded PID vs geometric SE(3)
 Two position controllers live in the C library. Both run their position loops at 50 Hz and share the mixer.
 
-**Cascaded** ([qr_pos.h](../control/include/qr_pos.h)). Velocity setpoint `v_sp = v_ref + Kp·e`, limited to 6 m/s horizontal and 3 m/s vertical by scaling the whole vector, so it keeps pointing at the target. Acceleration `a = a_ref + Kv·(v_sp − v) + Ki·∫(v_sp − v)`. The desired force is `F = m(a + g e₃)`, with tilt (45°) and thrust limits, and the integrator holds while the force is limited. Its clamp is 0.8 g, enough for ~15 m/s of steady wind or a +80% payload. The attitude setpoint has body z along F at the reference heading, and it feeds the Day 5 attitude/rate loops. The collective thrust is F projected onto the current body z axis.
+**Cascaded** ([qr_pos.h](../control/include/qr_pos.h)). Velocity setpoint `v_sp = v_ref + Kp·e`, limited to 6 m/s horizontal and 3 m/s vertical by scaling the whole vector, so it keeps pointing at the target. Acceleration `a = a_ref + Kv·(v_sp − v) + Ki·∫(v_sp − v)`. The desired force is `F = m(a + g e₃)`, with tilt (45°) and thrust limits, and the integrator holds while the force is limited. Its clamp is 0.8 g, enough for ~15 m/s of steady wind or a +80% payload. The attitude setpoint has body z along F at the reference heading, and it feeds the attitude/rate loops above. The collective thrust is F projected onto the current body z axis.
 
 **Geometric** ([qr_geom.h](../control/include/qr_geom.h)). Lee, Leok and McClamroch's SE(3) tracking controller (CDC 2010), adapted to ENU/FLU:
 - **Force:** the same tilt and thrust limits as the cascaded controller.

@@ -1,6 +1,7 @@
 #include "qsim/closed_loop.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace qsim {
@@ -23,7 +24,8 @@ void to_f4(const Quat& q, float out[4]) {
 ClosedLoop::ClosedLoop(const ClosedLoopConfig& cfg, const QuadParams& params)
     : cfg_(cfg),
       quad_(params),
-      sensors_(cfg.ideal_sensors ? SensorParams::ideal() : SensorParams{}, cfg.seed, cfg.dt),
+      sensor_params_(cfg.ideal_sensors ? SensorParams::ideal() : SensorParams{}),
+      sensors_(sensor_params_, cfg.seed, cfg.dt),
       ref_(hold(Vec3::Zero())) {
   qr_ctrl_config_t c;
   qr_ctrl_config_default(&c);
@@ -45,6 +47,93 @@ ClosedLoop::ClosedLoop(const ClosedLoopConfig& cfg, const QuadParams& params)
   state_.rotor_speed.setConstant(quad_.hover_rotor_speed());
   rotor_pending_ = rotor_active_ = state_.rotor_speed;
   thrust_ = params.body.mass * params.body.gravity;
+  if (cfg.estimate) ekf_ = std::make_unique<qr_ekf_t>();
+}
+
+namespace {
+
+// Measurement sigmas never zero (ideal sensors): the scalar updates divide by h P h^T + r.
+float floor_sigma(double s) { return static_cast<float>(std::max(s, 1e-3)); }
+
+}  // namespace
+
+// Before the flight: the vehicle on its start attitude, unaccelerated (the accelerometer
+// reading gravity), arriving at its start point at t = 0 at its start velocity: held still
+// on the launch pad for a start from rest, or in straight, level flight for a moving start
+// (a jump from rest to the start velocity would be no flight at all, and the filter would
+// rightly refuse the GPS that followed it). The sensors and the filter run throughout; the
+// sensors' tick count restarts with the flight, so warm-up lengths are whole GPS periods.
+// Home is then the converged estimate of the start point.
+void ClosedLoop::estimator_warmup() {
+  State pre = state_.body;
+  pre.w.setZero();
+  const Vec3 f = pre.q.conjugate() * Vec3(0, 0, quad_.params().body.gravity);
+  const auto n = static_cast<std::uint64_t>(std::lround(cfg_.estimator_warmup / cfg_.dt / 100.0)) * 100;
+  for (std::uint64_t k = 0; k < n; ++k) {
+    const double t = (static_cast<double>(k) - static_cast<double>(n)) * cfg_.dt;
+    pre.p = state_.body.p + t * state_.body.v;
+    estimator_tick(sensors_.update(k, Truth{t, pre, f}));
+  }
+  if (ekf_ready_) home_offset_ = Vec3(ekf_->x.p[0], ekf_->x.p[1], ekf_->x.p[2]) - state_.body.p;
+}
+
+void ClosedLoop::estimator_tick(const SensorOutput& meas) {
+  const SensorParams& sp = sensor_params_;
+  float g[3], a[3];
+  to_f3(meas.imu->gyro, g);
+  to_f3(meas.imu->accel, a);
+  if (!ekf_ready_) {
+    if (!meas.gps || !meas.mag) return;
+    const qr_ekf_params_t prm = ekf_params_for(sp, true, 5.0f);
+    qr_ekf_nominal_t x0{};
+    float mag[3];
+    to_f3(meas.mag->field_ut, mag);
+    qr_ekf_align(a, mag, prm.mag_field, x0.q);
+    to_f3(meas.gps->pos, x0.p);
+    to_f3(meas.gps->vel, x0.v);
+    float sigma0[QR_EKF_N] = {};
+    for (int i = 0; i < 3; ++i) {
+      sigma0[QR_EKF_P + i] = floor_sigma(std::hypot(sp.gps.pos_noise(i), sp.gps.pos_drift_sigma(i)));
+      sigma0[QR_EKF_V + i] = floor_sigma(sp.gps.vel_noise(i));
+      sigma0[QR_EKF_BA + i] = floor_sigma(sp.imu.accel_bias_initial);
+      sigma0[QR_EKF_BG + i] = floor_sigma(sp.imu.gyro_bias_initial);
+      sigma0[QR_EKF_DG + i] = prm.gps_drift_sigma[i];
+    }
+    sigma0[QR_EKF_TH] = sigma0[QR_EKF_TH + 1] = 0.035f;  // 2 deg: alignment while flying
+    sigma0[QR_EKF_TH + 2] = 0.05f;                       // 3 deg
+    sigma0[QR_EKF_DB] = prm.baro_drift_sigma;
+    qr_ekf_init(ekf_.get(), &prm, &x0, sigma0);
+    // The fix is p + d_g + n and the drift estimate starts at 0, so the initial position
+    // error is -(d_g + n): exactly anti-correlated with the drift's error.
+    for (int i = 0; i < 3; ++i) {
+      const float c = -prm.gps_drift_sigma[i] * prm.gps_drift_sigma[i];
+      ekf_->P[(QR_EKF_P + i) * QR_EKF_N + QR_EKF_DG + i] = c;
+      ekf_->P[(QR_EKF_DG + i) * QR_EKF_N + QR_EKF_P + i] = c;
+    }
+    qr_ekf_predict(ekf_.get(), g, a, static_cast<float>(cfg_.dt));  // stores the first sample
+    ekf_ready_ = true;
+    return;
+  }
+  qr_ekf_t* f = ekf_.get();
+  qr_ekf_predict(f, g, a, static_cast<float>(cfg_.dt));
+  if (meas.baro) {
+    qr_ekf_update_baro(f, static_cast<float>(meas.baro->altitude_m), floor_sigma(sp.baro.noise));
+  }
+  if (meas.mag) {
+    float b[3];
+    to_f3(meas.mag->field_ut, b);
+    qr_ekf_update_mag(f, b, floor_sigma(sp.mag.noise));
+  }
+  if (meas.gps) {
+    float pos[3], vel[3], ps[3], vs[3];
+    to_f3(meas.gps->pos, pos);
+    to_f3(meas.gps->vel, vel);
+    for (int i = 0; i < 3; ++i) {
+      ps[i] = floor_sigma(sp.gps.pos_noise(i));
+      vs[i] = floor_sigma(sp.gps.vel_noise(i));
+    }
+    qr_ekf_update_gps(f, pos, vel, static_cast<float>(meas.gps->t_arrival - meas.gps->t_valid), ps, vs);
+  }
 }
 
 void ClosedLoop::set_attitude_setpoint(const Quat& q_sp) { to_f4(q_sp.normalized(), q_sp_); }
@@ -67,6 +156,7 @@ void ClosedLoop::attitude_tick(const float q[4]) {
 
 void ClosedLoop::step(const Environment& env) {
   const double t = time();
+  if (cfg_.estimate && tick_ == 0) estimator_warmup();
   const Truth truth{t, state_.body, quad_.specific_force(state_, env)};
   const SensorOutput meas = sensors_.update(tick_, truth);
 
@@ -75,6 +165,16 @@ void ClosedLoop::step(const Environment& env) {
   to_f3(state_.body.p, p);
   to_f3(state_.body.v, v);
   to_f3(meas.imu->gyro, gyro);  // IMU runs every tick
+  if (cfg_.estimate) {
+    estimator_tick(meas);
+    if (ekf_ready_) {
+      const qr_ekf_nominal_t& x = ekf_->x;
+      std::copy(x.q, x.q + 4, q);
+      std::copy(x.p, x.p + 3, p);
+      std::copy(x.v, x.v + 3, v);
+      for (int i = 0; i < 3; ++i) gyro[i] -= x.bg[i];
+    }
+  }
 
   // Rotor command computed last tick is applied over this tick.
   rotor_active_ = rotor_pending_;
@@ -84,7 +184,7 @@ void ClosedLoop::step(const Environment& env) {
   qr_ref_t r{};
   if (cfg_.controller != Controller::Attitude) {
     ref_sample_ = ref_(t);
-    to_f3(ref_sample_.p, r.p);
+    to_f3(ref_sample_.p + home_offset_, r.p);  // zero unless flying on the estimate
     to_f3(ref_sample_.v, r.v);
     to_f3(ref_sample_.a, r.a);
     r.yaw = static_cast<float>(ref_sample_.yaw);

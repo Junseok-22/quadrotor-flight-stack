@@ -11,12 +11,15 @@
 // attitude period after its attitude sample. Position-loop outputs apply immediately
 // and are held for the 20 ms period.
 //
-// Attitude, position and velocity come from ground truth until the estimator exists;
-// body rates come from the gyro model. In Attitude mode the collective thrust is the
-// hover thrust divided by the true tilt.
+// Attitude, position and velocity come from ground truth, or with `estimate` from the
+// error-state EKF (estimation/) running on the sensor models; body rates come from the
+// gyro model (less the EKF's gyro bias estimate when estimating). In Attitude mode the
+// collective thrust is the hover thrust divided by the true tilt.
 #include <cstdint>
+#include <memory>
 
 #include "qr_ctrl.h"
+#include "qr_ekf.h"
 #include "qr_geom.h"
 #include "qr_math.h"
 #include "qr_pos.h"
@@ -36,7 +39,20 @@ struct ClosedLoopConfig {
   int pos_divider = 20;                // position loops every N ticks (50 Hz)
   Controller controller = Controller::Attitude;
   bool omega_feedforward = true;       // geometric: reference body-rate feed-forward
+  // Fly on the EKF's estimate. The filter starts at the first tick with a GPS fix and a
+  // magnetometer sample: attitude aligned from the accelerometer and magnetometer,
+  // position and velocity from the fix. As in a real autopilot, the reference is then
+  // flown relative to home, the estimate at that moment: the GPS's drift at start-up,
+  // common to home and every later fix, cancels (reference() stays in world coordinates).
+  bool estimate = false;
+  // Before the flight the filter runs this long with the vehicle held still at its start
+  // point (on the launch pad): it converges, then home is set. 0: start in the air.
+  double estimator_warmup = 5.0;  // [s]
 };
+
+// Filter parameters matching a sensor model. model_drifts false treats the GPS and
+// barometer drifts as white noise (an ablation; see docs/ekf.md).
+qr_ekf_params_t ekf_params_for(const SensorParams& s, bool model_drifts, float gate_sigma);
 
 class ClosedLoop {
  public:
@@ -62,13 +78,23 @@ class ClosedLoop {
   bool mixer_saturated() const;
   bool force_limited() const;
   const Quadrotor& quad() const { return quad_; }
+  // The estimator, once started (estimate mode); null otherwise.
+  const qr_ekf_t* ekf() const { return ekf_ready_ ? ekf_.get() : nullptr; }
+  const SensorSuite& sensors() const { return sensors_; }
+  const Vec3& home_offset() const { return home_offset_; }
 
  private:
   void attitude_tick(const float q[4]);
+  void estimator_tick(const SensorOutput& meas);
+  void estimator_warmup();
 
   ClosedLoopConfig cfg_;
   Quadrotor quad_;
+  SensorParams sensor_params_;
   SensorSuite sensors_;
+  std::unique_ptr<qr_ekf_t> ekf_;
+  bool ekf_ready_ = false;
+  Vec3 home_offset_ = Vec3::Zero();  // home estimate - launch point (estimate mode)
   qr_ctrl_t ctrl_{};
   qr_pos_t pos_{};
   qr_geom_t geom_{};

@@ -9,6 +9,7 @@
 #include <random>
 
 #include "qr_ekf.h"
+#include "qr_math.h"
 
 namespace {
 
@@ -474,4 +475,26 @@ TEST(QrEkfUpdate, DriftKeepsItsStationarySpread) {
   for (int k = 0; k <= 20000; ++k) qr_ekf_predict(&f, g, a, kDt);
   EXPECT_NEAR(sigma_of(f, QR_EKF_DG), 0.8, 0.8 * 2e-3);
   EXPECT_NEAR(sigma_of(f, QR_EKF_DB), 0.3, 0.3 * 2e-3);
+}
+
+// Alignment recovers any attitude short of pitch +-90 deg from gravity and the field.
+TEST(QrEkfAlign, RecoversAttitudeFromGravityAndField) {
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  const float m_w[3] = {0.0f, 22.0f, -42.0f};
+  for (int trial = 0; trial < 200; ++trial) {
+    const float r[3] = {1.2f * u(rng), 1.2f * u(rng), 3.1f * u(rng)};
+    float q[4], R[9];
+    qr_quat_exp(r, q);
+    qr_quat_to_rot(q, R);
+    float acc[3], mag[3];
+    for (int i = 0; i < 3; ++i) {  // R^T v
+      acc[i] = R[3 * 2 + i] * kG;
+      mag[i] = R[i] * m_w[0] + R[3 + i] * m_w[1] + R[6 + i] * m_w[2];
+    }
+    float qa[4];
+    qr_ekf_align(acc, mag, m_w, qa);
+    const double dot = std::abs(q[0] * qa[0] + q[1] * qa[1] + q[2] * qa[2] + q[3] * qa[3]);
+    EXPECT_NEAR(dot, 1.0, 1e-6) << "trial " << trial;
+  }
 }

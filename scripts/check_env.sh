@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Day 0 "done when": hello-world builds/runs in each toolchain.
+# Environment check: a hello-world builds and runs in each toolchain.
 # Usage: bash scripts/check_env.sh
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

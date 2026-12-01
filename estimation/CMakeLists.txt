@@ -5,7 +5,9 @@ target_include_directories(qr_ekf PUBLIC include)
 set_target_properties(qr_ekf PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_compile_options(qr_ekf PRIVATE
   -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wfloat-conversion
-  $<$<BOOL:${QR_WERROR}>:-Werror>)
+  $<$<BOOL:${QR_WERROR}>:-Werror>
+  # On the MCU the firmware builds for size (-Os); the filter runs at 1 kHz, so speed.
+  $<$<BOOL:${CMAKE_CROSSCOMPILING}>:-O2>)
 target_link_libraries(qr_ekf PUBLIC qr_ctrl m)  # qr_math: rotation helpers
 
 if(NOT CMAKE_CROSSCOMPILING)

@@ -7,7 +7,7 @@ sequenceDiagram
     participant S as qsim_hil (simulator)
     participant R as Renode (virtual time)
     participant F as flight firmware (STM32F407)
-    S->>R: SENSOR frame k over the USART3 socket (90 B, COBS + CRC-16)
+    S->>R: SENSOR frame k over the USART3 socket (130 B, COBS + CRC-16)
     S->>R: run_for(1 ms) over external control
     R->>F: bytes arrive on USART3 at 2 Mbaud (450 µs)
     F->>F: RX interrupt → bridge task decodes → rate loop runs (24 µs)
@@ -48,13 +48,14 @@ The gyro reading is at most one IMU sample old. The model, like the chip, latche
 **Cost.** Feeding takes 7–9 ms of wall time per step, and `run_for` another 2.5–25 ms. That stepped call depends heavily on host thread scheduling: it varied tenfold between sessions on the same machine. A HIL flight with fed sensors runs at about 0.04–0.1× real time. Feeding is the obvious thing to speed up, for example by batching steps.
 
 ## Flight suite (CI)
-[`scripts/hil_suite.sh`](../scripts/hil_suite.sh) flies three scenarios. Each runs in a fresh Renode, with the emulated sensors fed every step, alongside an **in-process twin**: the same C controller inside the simulator (`qsim::ClosedLoop`), with the same physics, sensor noise seed and wind. The firmware on the emulated MCU has to fly like its twin, and the CI `hil` job runs the suite on every push.
+[`scripts/hil_suite.sh`](../scripts/hil_suite.sh) flies four scenarios. Each runs in a fresh Renode, with the emulated sensors fed every step, alongside an **in-process twin**: the same C controller inside the simulator (`qsim::ClosedLoop`), with the same physics, sensor noise seed and wind. The firmware on the emulated MCU has to fly like its twin, and the CI `hil` job runs the suite on every push.
 
 | Scenario | Flight | Gated on |
 |---|---|---|
 | `hover_noisy` | 4 s hover with the full sensor noise model (gyro and accelerometer noise and bias, barometer noise and drift) | error < 5 cm; within 5 cm of the twin; tilt < 5° |
 | `step_2m` | a 2 m step in x, from rest | error < 5 cm after 2.5 s; final < 2 cm; within 8 cm of the twin; tilt < 40° |
 | `gust` | hover through a 6 m/s, 1-cosine side gust (0.5 s rise, 1.5 s hold) | peak < 60 cm; final < 30 cm; within 8 cm of the twin; tilt < 30° |
+| `hover_est` | **flying on the estimate:** the firmware's own EKF and the twin's, on the full sensor models, GPS and magnetometer in the frames; 2 s of pre-flight frames (vehicle held) let both filters converge, then 4 s of hover relative to home | error from the launch point < 30 cm; within 10 cm of the twin; tilt < 5° |
 
 Every scenario must also be lossless on the link, and the firmware's drivers must read what was fed (see above).
 
@@ -63,11 +64,13 @@ Every scenario must also be lossless on the link, and the firmware's drivers mus
 | hover_noisy | 4000/4000 | 0 | 0.7 cm | 0.3 cm | 0.2 cm | **0.9 cm** | 0.8° |
 | step_2m | 4000/4000 | 1 | 2.8 cm (after 2.5 s) | 2.4 cm | 0.3 cm | **3.9 cm** | 28.8° |
 | gust | 5000/5000 | 2 | 47.9 cm | 47.9 cm | 20.4 cm | **0.9 cm** | 15.5° |
+| hover_est | 6000/6000 (incl. 2000 pre-flight) | 7 | 18.4 cm | 18.2 cm | 14.9 cm | **2.0 cm** | 2.4° |
 
 ![hil flights](plots/hil_flights.png)
 
 **What the results mean:**
-- **The gust's 20 cm final error isn't a firmware problem.** The twin has it too: it's the velocity integrator's slow tail, found on Day 7 ([scenarios.md](scenarios.md#known-limitations)). The twin comparison separates "the firmware is wrong" from "the controller design is limited".
+- **The gust's 20 cm final error isn't a firmware problem.** The twin has it too: it's the velocity integrator's slow tail, found by the scenario suite ([scenarios.md](scenarios.md#known-limitations)). The twin comparison separates "the firmware is wrong" from "the controller design is limited".
+- **Flying on the estimate, the firmware and its twin agree to 2 cm.** Both carry the same ~18 cm navigation error relative to home, from the GPS and barometer drifts' change, which neither can see. The firmware's own report (`ekf` line) agrees: navigation error at most 19 cm, attitude error at most 0.9°, and no measurement rejected except one barometer sample.
 - **The noisy hover's early 7 mm dip is the gyro's turn-on bias** in the noise model, which the rate-loop integrator absorbs.
 - **Where the small differences from the twin come from:**
   - the IMU's 70 mdps resolution and up-to-one-sample age through the real driver
@@ -84,7 +87,7 @@ Every scenario must also be lossless on the link, and the firmware's drivers mus
 
 | Message | Direction | Body | Frame |
 |---|---|---|---|
-| `SENSOR` | simulator → firmware | step number, simulated time, gyro, accelerometer, barometer pressure and temperature, true attitude, position and velocity, validity flags | 90 B |
+| `SENSOR` | simulator → firmware | step number, simulated time, gyro, accelerometer, barometer pressure and temperature, true attitude, position and velocity, magnetometer, GPS fix (position, velocity, age), validity flags (including pre-flight) | 130 B |
 | `MOTOR` | firmware → simulator | frame counter, the `SENSOR` step it answers, four rotor speed commands, flags | 31 B |
 
 The true state stands in for the estimator, which comes later, just as in the in-process closed loop.

@@ -22,7 +22,7 @@ cat > "$SUMMARY" <<'MD'
 |---|---|---|---|---|---|---|---|---|---|
 MD
 status=0
-for sc in hover_noisy step_2m gust; do
+for sc in hover_noisy step_2m gust hover_est; do
   echo "=== $sc"
   if ! "$ROOT/scripts/run_hil.sh" "${ARGS[@]}" --out "$OUT/$sc" -- \
       --scenario "$sc" --check --log "$OUT/$sc.csv" --summary "$SUMMARY"; then

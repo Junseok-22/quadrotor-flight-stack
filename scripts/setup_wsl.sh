@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Day 0 environment setup for WSL2 Ubuntu 26.04 (resolute) / 24.04 (noble).
+# One-time environment setup for WSL2 Ubuntu 26.04 (resolute) / 24.04 (noble).
 # Run once:  bash scripts/setup_wsl.sh      (asks for your sudo password)
 set -euo pipefail
 

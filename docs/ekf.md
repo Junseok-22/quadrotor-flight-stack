@@ -220,14 +220,54 @@ The usual shortcut treats GPS position error as white noise with its total varia
 
 The white-noise filter claims 9 cm while it is 1.1 m off: 12× overconfident. It's also less accurate, because it trusts each fix too much and follows the drift. CI gates the ablation too.
 
+## Flying on the estimate
+With `ClosedLoopConfig::estimate`, the controllers fly on the filter instead of the truth:
+- position, velocity and attitude come from the EKF
+- the rate loop gets the gyro less the estimated gyro bias
+- the filter runs on the closed loop's own sensor models
+
+It starts the way a real vehicle does:
+- **Alignment.** Attitude comes from one accelerometer and one magnetometer sample (`qr_ekf_align`): tilt from gravity, and heading from the levelled field. Position and velocity come from the first GPS fix. Because that fix contains the GPS drift, the initial position error is exactly anti-correlated with the drift state's error, and the initial covariance says so (`P_pd = −σ_d²`). Without that cross term, the closed-loop NEES sat at the top of its band.
+- **Pre-flight.** The filter runs for 5 s before the flight, with the vehicle held at its start: on the pad, or in straight, level flight for a moving start. A start that jumps from rest to 1.6 m/s would be no flight at all. The filter, rightly, gated out every GPS velocity that followed such a jump and never recovered; recovering from a lock-out like that is part of the failure handling still to come.
+- **Home.** The converged estimate at the end of pre-flight is home, and the mission is flown relative to it, as an autopilot does. The GPS's drift at arming is common to home and to every later fix, so it cancels. What's left is how much the drift changes during the flight.
+
+| Figure-8, 30 seeds × 60 s, RMS from 10 s | Horizontal | Vertical |
+|---|---|---|
+| Control: estimate vs reference | 9.5 cm | 2.6 cm |
+| Navigation: truth vs estimate, relative to home | 0.51 m | 0.15 m |
+| Navigation, absolute (with the drift at arming) | 1.05 m | 0.30 m |
+| **Total: truth vs reference, from the launch point** | **0.51 m** | **0.15 m** |
+| Baseline: the same flights on the true state | 6.5 cm | 0.1 cm |
+
+![ekf flight](plots/ekf_flight.png)
+
+**Reading the results:**
+- **The controller loses little to the estimate.** It follows its estimate to 9.5 cm, against 6.5 cm on the truth.
+- **The total error is the navigation error.** That's the GPS drift's change over the minute, which nothing on board can see.
+- **The closed-loop NEES is 15.95** (band 13.1–17.0 for 30 seeds), so the filter stays consistent when its own output closes the loop.
+- **The hover:** 0.50 m horizontal and 0.15 m vertical, with at most 2.7° of tilt.
+
+## On the firmware
+The same C filter runs on the STM32 ([estimator.c](../firmware/app/flight/estimator.c)) in the rate task. It runs right after each motor command, so control latency doesn't change.
+- **Data sources:** IMU propagation uses each sample read over SPI. The barometer comes from the LPS25HB over I2C, using the ISA altitude against the standard 1013.25 hPa so that it is world z. The GPS fix and the magnetometer come through the HIL bridge, because this board has no part for them.
+- **Arming:** it aligns and starts on the first frame with a fix and a field reading. At arming (the end of the pre-flight frames) it sets home and the controllers restart clean. The outer loops then fly on its estimate, and the rate loop uses its gyro bias.
+- **Cost:** about 32,000 emulated cycles for a prediction, 30,000 for a GPS update, 12,000 for a magnetometer update and 5,400 for a barometer update. That's about 19% of the CPU at 1 kHz, and under 0.5 ms in the worst millisecond.
+- **Optimizations:** sparse Φ products, sparse measurement rows, per-dt constants cached, a history ring stored against running correction sums (no shifting), and `-O2` for this one library. Together they cut the cost by 20–40%. The next step would be propagating the covariance every few IMU samples. The cycle counts come from Renode's instruction-level model; silicon with flash wait states will cost somewhat more.
+
+In the HIL suite, the `hover_est` scenario has both the firmware and the in-process twin fly on their own EKF from the same sensor realizations. The firmware flies within 2 cm of the twin ([hil.md](hil.md)).
+
 ## Run it
 ```bash
 cmake --build build --target qsim_ekf_drift qsim_ekf_run qr_ekf_tests qsim_tests
 build/estimation/qr_ekf_tests                               # mechanization, Phi, covariance, updates
 build/sim/qsim_tests --gtest_filter='EkfUpdates*'           # full-filter gate (20 runs, 30 s)
+build/sim/qsim_tests --gtest_filter='EkfFlight*'            # flight on the estimate (8 seeds, 30 s)
 build/sim/qsim_ekf_run --runs 100 --csv f8.csv              # the 100-run, 60 s study
 build/sim/qsim_ekf_run --runs 100 --white-drifts --csv white.csv
 python3 scripts/plot_ekf_run.py f8.csv white.csv docs/plots/ekf_run.png
+build/sim/qsim_ekf_flight --seeds 30 --csv trace.csv       # flying on the estimate
+python3 scripts/plot_ekf_flight.py trace.csv docs/plots/ekf_flight.png
+scripts/run_hil.sh -- --scenario hover_est --check          # the firmware's own EKF, in the loop
 build/sim/qsim_tests --gtest_filter='EkfPropagation*'       # Monte Carlo gate (40 runs, 10 s)
 build/sim/qsim_ekf_drift --csv hover.csv                    # the 100-run, 30 s study
 build/sim/qsim_ekf_drift --gyro-bias 0.0005 --csv low.csv   # the linear regime

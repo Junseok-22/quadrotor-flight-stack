@@ -114,6 +114,10 @@ size_t bridge_encode_sensor(const bridge_sensor_t *m, uint8_t *out, size_t cap) 
   for (int i = 0; i < 4; ++i) putf(&w, m->q[i]);
   for (int i = 0; i < 3; ++i) putf(&w, m->pos[i]);
   for (int i = 0; i < 3; ++i) putf(&w, m->vel[i]);
+  for (int i = 0; i < 3; ++i) putf(&w, m->mag[i]);
+  for (int i = 0; i < 3; ++i) putf(&w, m->gps_pos[i]);
+  for (int i = 0; i < 3; ++i) putf(&w, m->gps_vel[i]);
+  putf(&w, m->gps_age);
   put8(&w, m->flags);
   return finish(payload, w.n, out, cap);
 }
@@ -145,6 +149,10 @@ static bool parse(const uint8_t *p, size_t n, bridge_msg_t *out) {
     for (int i = 0; i < 4; ++i) m->q[i] = getf(&r);
     for (int i = 0; i < 3; ++i) m->pos[i] = getf(&r);
     for (int i = 0; i < 3; ++i) m->vel[i] = getf(&r);
+    for (int i = 0; i < 3; ++i) m->mag[i] = getf(&r);
+    for (int i = 0; i < 3; ++i) m->gps_pos[i] = getf(&r);
+    for (int i = 0; i < 3; ++i) m->gps_vel[i] = getf(&r);
+    m->gps_age = getf(&r);
     m->flags = get8(&r);
     return true;
   }
