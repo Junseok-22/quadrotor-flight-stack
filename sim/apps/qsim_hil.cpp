@@ -28,6 +28,7 @@ int main(int argc, char** argv) {
   RenodeLink::Config link_cfg;
   long steps = 5000;
   bool noisy = false, check = false;
+  double start_x = 0.0;  // start this far from the firmware's hold point (0, 0, 10) [m]
   std::string log_path;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -46,6 +47,7 @@ int main(int argc, char** argv) {
     else if (a == "--check") check = true;
     else if (a == "--step-ms") link_cfg.step_s = std::atof(next()) * 1e-3;
     else if (a == "--host-wait-ms") link_cfg.host_wait_ms = std::atoi(next());
+    else if (a == "--start-x") start_x = std::atof(next());
     else {
       std::fprintf(stderr,
                    "usage: %s [--steps N] [--control-port P] [--uart-port P] [--noisy] [--log out.csv] "
@@ -60,7 +62,7 @@ int main(int argc, char** argv) {
   const Quadrotor quad(params);
   SensorSuite sensors(noisy ? SensorParams{} : SensorParams::ideal(), 1, dt);
   QuadState state;
-  state.body.p = Vec3(0, 0, 10);
+  state.body.p = Vec3(start_x, 0, 10);
   state.rotor_speed.setConstant(quad.hover_rotor_speed());
   Vec4 rotor_active = state.rotor_speed, rotor_pending = state.rotor_speed;
 

@@ -77,6 +77,10 @@ Making steps bit-reproducible would need the data to enter through the same orde
 | Firmware rate loop in the loop | 1000.00 µs period, 24 µs execution, 5.6 µs from decoded frame to loop start |
 | Hover with the firmware's controllers closing the loop | max 9.1 mm, RMS 4.8 mm |
 
+**Same flight, two ways.** A 2 m position step flown by the C controller inside the simulator (`qsim_track cascaded step`), and by the firmware in Renode (`qsim_hil --start-x -2`). The firmware's trajectory stays within 3.8 cm of the in-process one (1.4 cm RMS), with 0.0% vs 0.1% overshoot and 5 cm settling at 2.29 s vs 2.25 s. Most of the remaining difference is the virtual time added at late steps, plus single precision on the MCU. Regenerate the plot with [plot_hil_step.py](../scripts/plot_hil_step.py).
+
+![hil vs sim](plots/hil_vs_sim_step.png)
+
 [`scripts/run_hil.sh`](../scripts/run_hil.sh) also checks the firmware's view, from its console: frames received and sent, errors, gaps, and the longest frame time on the wire. The CI `hil` job runs 5000 steps with `--check`, and fails on any lost, damaged, unanswered or out-of-order frame on either side.
 
 ## What the emulator taught along the way
@@ -97,6 +101,7 @@ scripts/run_hil.sh -- --steps 3000 --check --log hover.csv
 - `--control-port` / `--uart-port`: other ports (match them in `hil.resc`)
 - `--step-ms`: more virtual time per step, for measuring latency
 - `--host-wait-ms`: how long to wait for bytes in transit
+- `--start-x`: start this far from the firmware's hold point, for a step response
 
 For an interactive session:
 ```bash

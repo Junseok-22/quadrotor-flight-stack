@@ -90,6 +90,11 @@ A 10° roll step, flown by the C controller in the nonlinear sim and overlaid on
 
 ![scenarios](docs/plots/scenarios.png)
 
+### Hardware in the loop: the firmware flies like the simulator's controller
+The same 2 m position step flown by the C controller inside the simulator and by the firmware on the emulated STM32, over the bridge in lockstep. The two differ by at most 3.8 cm (1.4 cm RMS).
+
+![hil vs sim](docs/plots/hil_vs_sim_step.png)
+
 ## Status
 | Area | |
 |---|---|
