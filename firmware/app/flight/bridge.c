@@ -13,8 +13,10 @@
 #define RX_SIZE 1024u
 #define USART3_TX_DMA_IRQ 14u   /* DMA1 stream 3 (USART3_TX, channel 4) */
 #define USART3_IRQ 39u
-/* At or below configMAX_SYSCALL_INTERRUPT_PRIORITY's level (5): the hook calls FreeRTOS. */
-#define IRQ_PRIORITY 6u
+/* configMAX_SYSCALL_INTERRUPT_PRIORITY's level (5), the highest that may call FreeRTOS (the
+   hook does): above the console's writes (which mask 6-15), so a long log line never
+   holds off a received byte. */
+#define IRQ_PRIORITY 5u
 #define TASK_PRIORITY 7u        /* above the rate loop: a frame is decoded the moment it lands */
 #define TASK_STACK 512u
 #define ACTIVE_TICKS 100u
@@ -97,7 +99,7 @@ void bridge_start(TaskHandle_t rate_task) {
   bsp_bridge_uart_init();
   uart_init(USART3, bsp_clocks()->pclk1_hz, BAUD);
   const serial_config_t cfg = {USART3, DMA1,   3u,    4u,      USART3_TX_DMA_IRQ, USART3_IRQ, IRQ_PRIORITY,
-                               s_tx,   s_rx,   TX_SIZE, RX_SIZE, rx_hook,           0,          true};
+                               s_tx,   s_rx,   TX_SIZE, RX_SIZE, rx_hook,           0,          true,   0};
   s_task = xTaskCreateStatic(bridge_task, "bridge", TASK_STACK, 0, TASK_PRIORITY, s_stack, &s_tcb);
   serial_init(&s_link, &cfg); /* interrupts on only once the task exists */
 }

@@ -32,6 +32,7 @@ typedef struct {
   volatile uint32_t tx_errors, rx_overruns;
   bool panic;
   bool single_producer;
+  uint8_t write_mask_priority;
 } serial_t;
 
 typedef struct {
@@ -47,6 +48,11 @@ typedef struct {
      interrupts on, and only starting the DMA is masked. With several writers (the
      console) the whole write is masked, which keeps their lines whole. */
   bool single_producer;
+  /* Several writers: each write is made whole by masking interrupts at this priority and
+     below (numerically >=, through BASEPRI; it must include the kernel's, so no task
+     switch splits a write). Interrupts above it keep running: a 200-byte log line takes
+     longer to copy than a byte takes to arrive on the 2 Mbaud bridge. 0: mask all. */
+  uint8_t write_mask_priority;
 } serial_config_t;
 
 /* The USART must already be configured (uart_init); this adds the buffering. */

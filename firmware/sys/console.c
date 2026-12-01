@@ -15,6 +15,9 @@
    output drains even inside RTOS critical sections; allowed because the ISRs never call
    the RTOS. */
 #define TX_IRQ_PRIORITY 4u
+/* Several tasks print: a write masks priorities 6-15 (the kernel's included, so no task
+   switch splits a line), and leaves the simulator bridge's receive interrupt (5) running. */
+#define WRITE_MASK_PRIORITY 6u
 
 static uint8_t s_tx[TX_SIZE], s_rx[RX_SIZE];
 static serial_t s_uart;
@@ -28,7 +31,7 @@ void console_init(uint32_t baud) {
   uart_init(USART2, bsp_clocks()->pclk1_hz, baud);
   /* RM0090 table 42: USART2_TX = DMA1 stream 6, channel 4. */
   const serial_config_t cfg = {USART2, DMA1, 6u, 4u, USART2_TX_DMA_IRQ, USART2_IRQ, TX_IRQ_PRIORITY,
-                               s_tx,   s_rx, TX_SIZE, RX_SIZE, 0, 0, false}; /* several writers */
+                               s_tx,   s_rx, TX_SIZE, RX_SIZE, 0, 0, false, WRITE_MASK_PRIORITY};
   serial_init(&s_uart, &cfg);
   s_ready = true;
 }

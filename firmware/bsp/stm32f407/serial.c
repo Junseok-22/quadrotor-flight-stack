@@ -11,6 +11,16 @@ static inline uint32_t irq_save(void) {
 }
 static inline void irq_restore(uint32_t primask) { __asm volatile("msr primask, %0" ::"r"(primask) : "memory"); }
 
+/* Mask interrupts of priority `prio` and below (4 priority bits); returns the old BASEPRI. */
+static inline uint32_t basepri_raise(uint8_t prio) {
+  uint32_t old;
+  __asm volatile("mrs %0, basepri" : "=r"(old)::"memory");
+  const uint32_t v = (uint32_t)prio << 4;
+  __asm volatile("msr basepri_max, %0" ::"r"(v) : "memory");
+  return old;
+}
+static inline void basepri_restore(uint32_t old) { __asm volatile("msr basepri, %0" ::"r"(old) : "memory"); }
+
 static volatile uint32_t *flag_reg(dma_t *dma, unsigned stream, bool clear) {
   if (clear) return stream < 4u ? &dma->LIFCR : &dma->HIFCR;
   return stream < 4u ? &dma->LISR : &dma->HISR;
@@ -59,6 +69,7 @@ void serial_init(serial_t *s, const serial_config_t *c) {
   s->rx_hook = c->rx_hook;
   s->rx_hook_ctx = c->rx_hook_ctx;
   s->single_producer = c->single_producer;
+  s->write_mask_priority = c->write_mask_priority;
   s->panic = false;
 
   RCC->AHB1ENR |= RCC_AHB1ENR_DMA1EN; /* both USART TX streams used here are on DMA1 */
@@ -82,6 +93,17 @@ size_t serial_write(serial_t *s, const void *data, size_t n) {
     const uint32_t pm = irq_save();
     tx_kick(s);
     irq_restore(pm);
+    return w;
+  }
+  if (s->write_mask_priority != 0u) {
+    /* Writers excluded from each other (no task switch, no lower-priority ISR), higher
+       interrupts left running; only starting the DMA masks everything. */
+    const uint32_t bp = basepri_raise(s->write_mask_priority);
+    const uint32_t w = ringbuf_write(&s->txq, (const uint8_t *)data, (uint32_t)n);
+    const uint32_t pm = irq_save();
+    tx_kick(s);
+    irq_restore(pm);
+    basepri_restore(bp);
     return w;
   }
   const uint32_t pm = irq_save();
