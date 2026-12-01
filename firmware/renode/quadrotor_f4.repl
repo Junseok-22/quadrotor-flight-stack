@@ -9,13 +9,34 @@ spi1Cs: SPI.SPIMultiplexer @ spi1
 
 // Gap in Renode 1.17's LSM6DSO model (it logs it as unhandled): CTRL3_C.BDU, bit 6, is
 // dropped on write. The silicon keeps it, and the driver verifies its configuration by
-// reading it back, so these hooks keep the written bit (per device instance; written
-// with the rest of CTRL3_C, so a software reset clears it, as on the chip).
+// reading it back, so the first two hooks keep the written bit (per device instance;
+// written with the rest of CTRL3_C, so a software reset clears it, as on the chip).
+// The model also ignores what BDU does: it latches a new sample on its own data-rate
+// timer, which can fire between the low and high byte of one 16-bit output, and a value
+// crossing a 256-LSB boundary then reads up to 256 LSB off (seen in the loop: a 17 dps
+// gyro glitch in a near-zero hover). With BDU set, the remaining hooks make the output
+// block coherent: reading OUT_TEMP_L (0x20, where the driver's burst starts) snapshots
+// 0x21-0x2D in one go (no virtual time passes inside a hook), and the rest of the burst
+// reads the snapshot, which the last byte releases.
 imu: Sensors.LSM6DSO_IMU @ spi1Cs 0x0
     Interrupt1 -> gpioPortE@0
     init:
         AddAfterWriteByteHook 0x12 "import System; System.AppDomain.CurrentDomain.SetData('lsm6dso_bdu_%d' % self.GetHashCode(), int(value) & 0x40)"
         AddAfterReadByteHook 0x12 "import System; v = System.AppDomain.CurrentDomain.GetData('lsm6dso_bdu_%d' % self.GetHashCode()); value = value | (v or 0)"
+        AddAfterReadByteHook 0x20 "import System; d = System.AppDomain.CurrentDomain; h = self.GetHashCode(); d.SetData('lsm6dso_snap_%d' % h, None); d.SetData('lsm6dso_snap_%d' % h, [self.ReadByte(a) for a in range(0x21, 0x2E)] if d.GetData('lsm6dso_bdu_%d' % h) else None)"
+        AddAfterReadByteHook 0x21 "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[0] if s is not None else value"
+        AddAfterReadByteHook 0x22 "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[1] if s is not None else value"
+        AddAfterReadByteHook 0x23 "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[2] if s is not None else value"
+        AddAfterReadByteHook 0x24 "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[3] if s is not None else value"
+        AddAfterReadByteHook 0x25 "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[4] if s is not None else value"
+        AddAfterReadByteHook 0x26 "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[5] if s is not None else value"
+        AddAfterReadByteHook 0x27 "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[6] if s is not None else value"
+        AddAfterReadByteHook 0x28 "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[7] if s is not None else value"
+        AddAfterReadByteHook 0x29 "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[8] if s is not None else value"
+        AddAfterReadByteHook 0x2A "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[9] if s is not None else value"
+        AddAfterReadByteHook 0x2B "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[10] if s is not None else value"
+        AddAfterReadByteHook 0x2C "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[11] if s is not None else value"
+        AddAfterReadByteHook 0x2D "import System; s = System.AppDomain.CurrentDomain.GetData('lsm6dso_snap_%d' % self.GetHashCode()); value = s[12] if s is not None else value; System.AppDomain.CurrentDomain.SetData('lsm6dso_snap_%d' % self.GetHashCode(), None)"
 
 gpioPortE:
     3 -> spi1Cs@0

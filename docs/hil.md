@@ -143,6 +143,7 @@ Making steps bit-reproducible would need the data to enter through the same orde
 | The external-control server accepts a single connection | A port probe used to check that Renode was ready took that connection, and the simulator couldn't connect | the runner waits for Renode's "Listening" log line instead |
 | Renode reads its monitor from stdin and exits at end-of-file | A headless background Renode quit immediately | the monitor goes on a TCP port (`-P`) |
 | Bytes from the socket terminal can enter the UART after a `run_for` has begun | 0.1–0.3% of steps are late | counted and absorbed, as described above |
+| The LSM6DSO model latches each new sample on its own 1666 Hz timer, and ignores BDU (block data update), so a sample can land between the low and high byte of one 16-bit output | Caught by the sensor cross-check in CI: one 17.4 dps gyro reading in a noisy hover, exactly 256 LSB off. A near-zero noisy gyro crosses a high-byte boundary all the time. | the board file emulates BDU: reading `OUT_TEMP_L`, where the driver's burst starts, snapshots the output block, and the rest of the burst reads the snapshot. Gyro vs frame is now below one step. |
 
 ## Run it
 ```bash
