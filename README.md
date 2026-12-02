@@ -11,10 +11,6 @@ A quadrotor flight stack built from scratch. It has:
 
 The controllers and the estimator are heap-free, single-precision C. The same source runs in the simulator and cross-compiles for a Cortex-M4.
 
-![demo](docs/media/demo.gif)
-
-*Rendered from logged runs ([`make_demo.py`](scripts/make_demo.py)): the firmware in the loop flying an uploaded figure-8 on its own EKF, a 10 s GPS outage, and a dead rotor being named. Also as a 24 fps video: [demo.mp4](docs/media/demo.mp4).*
-
 ## Results at a glance
 | | Result | Checked by |
 |---|---|---|
@@ -212,7 +208,7 @@ Before the updates, the prediction alone. With no measurement updates, IMU dead 
 | ROS 2 ground station: telemetry from the firmware (or the sim) to topics, Foxglove layout, MCAP recording | ✅ |
 | Minimum-snap trajectories through waypoints, uplinked to the firmware and flown on the estimate | ✅ |
 | Failures gated in CI: rotor-failure detection (sim and firmware), GPS outage and lock-out recovery, gust on the estimate | ✅ |
-| Demo, architecture, results | ✅ |
+| Architecture write-up and results summary | ✅ |
 
 ## Repository layout
 | Dir | Contents |
@@ -249,7 +245,6 @@ build/sim/qsim_ekf_run --runs 100                       # full EKF Monte Carlo: 
 build/sim/qsim_ekf_flight --seeds 30                    # flying on the estimate: control / navigation / total error
 build/sim/qsim_min_snap --csv trace.csv                 # minimum-snap figure-8: plan, limits, tracking
 build/sim/qsim_failures --seeds 10                      # rotor failures, GPS outage / lock-out, gust on the estimate
-python3 scripts/make_demo.py build/hil/figure8_est.csv logs/ demo.gif --fps 24 --mp4 demo.mp4   # the demo, from a HIL log and qsim_failures --log-dir logs/
 ```
 
 Build the firmware, check it, and run it on the emulated board:
