@@ -178,7 +178,9 @@ EstFailureResult run_est_failure(const EstFailureCase& c, std::uint64_t seed, Cs
     const Vec3 e = x.p - (pe - loop.home_offset());  // navigation error, relative to home
     const double var = f->P[0] + f->P[QR_EKF_N + 1];  // horizontal position variance
     if (log && k % 10 == 0) {
-      log->write({t, e.x(), e.y(), var, total, double(f->gps_resets), tilt_deg(x.q)});
+      const Vec3 ref = loop.reference_at(t).p, est = pe - loop.home_offset();
+      log->write({t, e.x(), e.y(), var, total, double(f->gps_resets), tilt_deg(x.q), x.p.x(), x.p.y(), est.x(),
+                  est.y(), ref.x(), ref.y()});
     }
     // Dead reckoning: the drift during the outage against the uncertainty the filter added
     // over it (the error and variance at its start set aside).

@@ -66,8 +66,9 @@ Every scenario must also be lossless on the link, and the firmware's drivers mus
 | hover_noisy | 4000/4000 | 0 | 0.3 cm | 0.3 cm | 0.2 cm | **0.5 cm** | 0.5° |
 | step_2m | 4000/4000 | 0 | 2.9 cm (after 2.5 s) | 2.4 cm | 0.3 cm | **3.9 cm** | 29.1° |
 | gust | 5000/5000 | 0 | 47.9 cm | 47.9 cm | 20.4 cm | **0.5 cm** | 15.5° |
-| hover_est | 6000/6000 (incl. 2000 pre-flight) | 4 | 18.4 cm | 18.2 cm | 14.9 cm | **1.5 cm** | 2.8° |
-| figure8_est | 10275/10275 (incl. 2000 pre-flight; the 8-segment plan uploaded) | 5 | 26.0 cm | 25.7 cm | 22.1 cm | **2.3 cm** | 15.4° |
+| rotor_fail | 2300/2300 | 0 | rear-right declared after **17 ms** | 17 ms | – | – | 33.5° (falling after the failure) |
+| hover_est | 6000/6000 (incl. 2000 pre-flight) | 3 | 18.4 cm | 18.2 cm | 14.9 cm | **1.5 cm** | 2.8° |
+| figure8_est | 10275/10275 (incl. 2000 pre-flight; the 8-segment plan uploaded) | 4 | 26.0 cm | 25.7 cm | 22.1 cm | **2.3 cm** | 15.4° |
 
 From the CI run; no frame lost or damaged on either side. With frames injected through the monitor, the truth-fed scenarios have no late steps at all. Since the IMU's block data update is emulated (below), the firmware's gyro reads the fed value to 0.035 dps, and the truth-fed scenarios match their twins to 0.5 cm.
 

@@ -172,10 +172,12 @@ jobs:
           echo "$HOME/renode" >> "$GITHUB_PATH"
 
       # The simulator flies the firmware in lockstep, feeding the emulated IMU and barometer
-      # every step: a noisy hover, a 2 m step and a 6 m/s gust, each against the same C
-      # controller flown in-process. Fails if any frame is lost, damaged, unanswered or out
-      # of order on either side, if the firmware's drivers don't read what was fed, or if a
-      # flight misses its limits (including staying within a few cm of the in-process twin).
+      # every step: a noisy hover, a 2 m step, a 6 m/s gust, a rotor failure, and a hover and
+      # an uploaded minimum-snap figure-8 on the firmware's own EKF, each against the same C
+      # code flown in-process. Fails if any frame is lost, damaged, unanswered or out of
+      # order on either side, if the firmware's drivers don't read what was fed, if a flight
+      # misses its limits (including staying within a few cm of the in-process twin), or if
+      # the rotor-failure detector is late, wrong or raises a false alarm.
       # The results table goes to the job summary.
       - name: Hardware-in-the-loop flights
         run: scripts/hil_suite.sh

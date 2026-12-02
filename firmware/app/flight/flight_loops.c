@@ -216,6 +216,7 @@ static void rate_task(void *arg) {
       const bool pre = (frame.flags & BRIDGE_SENSOR_PREFLIGHT) != 0;
       if (preflight && !pre) {
         qr_ctrl_init(&ctrl, &cfg);
+        qr_fdi_init(&s_fdi, &fc, 600.45f);
         s_arm_gen = s_arm_gen + 1u;
       }
       preflight = pre;
@@ -267,9 +268,10 @@ static void rate_task(void *arg) {
     (void)xQueueOverwrite(s_rate_box, &out);
     if (hil) {
       /* Rotor failure detection on the gyro and the command the plant flies over this
-         step (the one sent with the previous frame). Raw gyro: a bias cancels. */
+         step (the one sent with the previous frame). Raw gyro: a bias cancels. Not while
+         the vehicle is held before the flight: its commands don't move it then. */
       const int was = s_fdi_failed;
-      const int failed = qr_fdi_step(&s_fdi, gyro, applied);
+      const int failed = preflight ? was : qr_fdi_step(&s_fdi, gyro, applied);
       if (failed >= 0 && was < 0) {
         s_fdi_failed = failed;
         s_fdi_at_seq = frame.seq;

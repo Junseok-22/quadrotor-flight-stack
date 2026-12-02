@@ -9,9 +9,24 @@ A quadrotor flight stack built from scratch. It has:
 - bare-metal STM32F407 firmware, tested on an emulated board in Renode
 - hardware in the loop: the simulator flies that firmware, in lockstep, over a UART link
 
-Next: the demo video, the architecture diagram and the final results.
+The controllers and the estimator are heap-free, single-precision C. The same source runs in the simulator and cross-compiles for a Cortex-M4.
 
-The controllers are one heap-free, single-precision C library. The same source runs in the simulator and cross-compiles for a Cortex-M4.
+![demo](docs/media/demo.gif)
+
+*Rendered from logged runs ([`make_demo.py`](scripts/make_demo.py)): the firmware in the loop flying an uploaded figure-8 on its own EKF, a 10 s GPS outage, and a dead rotor being named.*
+
+## Results at a glance
+| | Result | Checked by |
+|---|---|---|
+| **Attitude control** | The C controller reproduces the MATLAB design to **0.06° RMS**. Rate loop PM 69° / GM 20 dB, attitude loop PM 64° / GM 13 dB, with motor lag and loop delay in the model | unit test against the MATLAB response |
+| **Trajectory tracking** | Minimum-snap figure-8 to **5.9 cm RMS**; 9.3 cm flown on the EKF's estimate. Cascaded PID 6.1 cm vs geometric SE(3) 11.3 cm on the analytic figure-8 | unit tests |
+| **Robustness** | **900 flights per push**: 9 scenarios × 2 controllers × 50 seeds of Dryden turbulence, a 10 m/s gust, 10 m waypoint hops, +40% payload, a launch thrown at 120° tilt | CI Monte Carlo |
+| **Real-time firmware** | 1 kHz rate loop over 60,000 iterations: **1.25 µs max jitter**, 2.8 µs max release latency, no misses. The EKF in the rate task takes about 19% of the CPU | Renode tests |
+| **Hardware in the loop** | **10,275 / 10,275 frames**, lossless. On an uploaded figure-8, flying its own EKF, the firmware stays within **2.3 cm** of its in-process twin | CI, every push |
+| **Estimation** | 19-state ES-EKF: average NEES **19.3** against an expected 19; velocity 3.2 cm/s, tilt 0.11°, gyro bias 0.018 °/s | 100-run Monte Carlo |
+| **Failures** | Dead rotor named in **15–17 ms** (17 ms on the firmware), with **no false alarm in 900 flights**. 10 s GPS outages flown within 1.6σ of the filter's prediction; a lock-out at 17σ recovered in 0.5 s | CI, 10 seeds each |
+| **Footprint** | Flight firmware 55.3 KB of flash, 51.4 KB of RAM. The flight code is 13.3 KB: controllers, trajectory evaluator and rotor-failure detector 7.5 KB, EKF 5.8 KB, no static RAM in the controllers. No heap, no stdio, no double precision | CI symbol checks |
+| **Tests** | 208 host tests (also under ASan + UBSan), 21 Renode tests, 6 HIL flights | 4 CI jobs |
 
 ## Highlights
 - **Model-based control design.** The rate and attitude loops are tuned in MATLAB on a linearized model that includes:
@@ -28,12 +43,12 @@ The controllers are one heap-free, single-precision C library. The same source r
   - a thrown, tumbling launch
 
   The suite found four controller problems on its first run: integrator authority, tilt overshoot on heading changes, bent paths from per-axis velocity clamping, and the mixer at zero thrust. All four are fixed, and three now have regression gates.
-- **Embedded-ready C.** 6.0 KB of code at `-Os` and 0 B of static RAM. CI fails if the Cortex-M4 build references the heap, stdio, or any double-precision routine.
+- **Embedded-ready C.** The controllers, trajectory evaluator and rotor-failure detector are 7.5 KB of code at `-Os`, with 0 B of static RAM; the EKF is 5.8 KB. CI fails if the Cortex-M4 build references the heap, stdio, or any double-precision routine.
 - **Bare-metal firmware with no vendor HAL.** The register map, startup code, 168 MHz clock tree, drivers and fault reporter are all written here. The heap-free printf formats `%f` with integer arithmetic only, and matches glibc byte-for-byte on 200,000 random doubles.
 - **Flight loops on FreeRTOS.** Rate, attitude and position loops run at 1 kHz, 250 Hz and 50 Hz, with static allocation only. Cycle-counter instrumentation reports per-loop jitter, release latency and execution time. In Renode the rate loop runs 60,000 iterations with **1.25 µs max jitter, 2.8 µs max release latency and no misses**. A deliberately injected 50 µs critical section shows up in the report as the expected ~30 µs, which checks the instrument itself. CI boots both firmware images in Renode and asserts on all of it.
 - **My own sensor drivers: an LSM6DSO IMU over SPI and an LPS25HB barometer over I2C.** Each identifies its part, resets it, configures it, and verifies the configuration by reading it back. Both are unit-tested against fake devices and verified in Renode by injecting values into the sensor models: rates and accelerations read back within 1 LSB, pressure within 0.01 hPa, and altitude matches the ISA model. A missing sensor is reported without stopping the loops. The read-back checks found a gap in each of Renode's sensor models, which I patched in the board description rather than weakening the drivers.
 - **A buffered console and command shell.** Transmit goes through DMA from a lock-free ring, so no task waits for the UART and lines never interleave: 150 kB flooded through a 2 kB ring arrives complete. Receive is interrupt-driven, feeding a shell with `stats`, `sensors`, `reset` and more.
-- **Hardware in the loop, in lockstep.** The C++ simulator flies the unmodified firmware on the emulated MCU. Sensor and motor frames (COBS + CRC-16, a protocol shared by both ends) cross USART3, while the simulator advances Renode's virtual clock one millisecond per step. In the loop, the rate loop runs on each sensor frame, as a real flight controller runs on its gyro's data-ready interrupt. Each step the simulator also sets the emulated IMU and barometer, so the firmware's own SPI and I2C drivers read the simulated data. Its gyro reading is at most one sample old, and its barometer altitude is within 4 mm of the truth. Results: **3000/3000 frames answered with no loss or corruption on either side**, at 0.39× real time, and the firmware's controllers hold hover within 9 mm. CI runs it on every push.
+- **Hardware in the loop, in lockstep.** The C++ simulator flies the unmodified firmware on the emulated MCU. Sensor and motor frames (COBS + CRC-16, a protocol shared by both ends) cross USART3, while the simulator advances Renode's virtual clock one millisecond per step. In the loop, the rate loop runs on each sensor frame, as a real flight controller runs on its gyro's data-ready interrupt. Each step the simulator also sets the emulated IMU and barometer, so the firmware's own SPI and I2C drivers read the simulated data. Its gyro reading is at most one sample old, and its barometer altitude is within 4 mm of the truth. Results: **every frame answered with no loss or corruption on either side** in all six CI flights (up to 10,275 frames), and the firmware flies within 0.5–3.9 cm of its in-process twin. CI runs it on every push.
 - **An error-state EKF that is consistent, not just accurate.** It's a 19-state ES-EKF in plain C, single precision, so the simulator runs exactly what the STM32 will. It fuses the IMU, GPS (with its 100 ms latency), barometer and magnetometer, using sequential scalar updates (no matrix inverse) and a 5σ gate.
   - **Accuracy,** over 100 sensor realizations on a figure-8: velocity to **3.2 cm/s**, tilt to **0.11°**, heading to 0.18°, and the gyro bias estimated to 0.018 °/s from a 0.5 °/s turn-on spread.
   - **Consistency:** average NEES 19.3 against an expected 19, inside its 95% band 97% of the time. That needs the GPS's and barometer's slow drifts in the state. Treated as white noise, the usual shortcut, the filter claims 9 cm while it is 1.1 m off (NEES 503).
@@ -59,31 +74,30 @@ The controllers are one heap-free, single-precision C library. The same source r
 ## Architecture
 ```mermaid
 flowchart LR
-  REF["Reference<br/>figure-8 · waypoints<br/>+ flatness feed-forward"] --> POS
-  subgraph CTRL["control/ — C11, no heap, float only"]
+  subgraph HOST["Host: C++20 simulator"]
     direction TB
-    POS["Position loop, 50 Hz<br/>cascaded PI or geometric SE(3)"]
-    ATT["Attitude, 250 Hz–1 kHz<br/>quaternion P → rate PID (cascaded)<br/>SO(3) PD torque law (geometric)"]
-    MIX["Mixer<br/>roll/pitch > thrust > yaw"]
-    POS --> ATT --> MIX
+    PLAN["Minimum-snap planner<br/>KKT solve, time scaling"]
+    PLANT["Plant: rigid body, 4 rotors<br/>motor lag, drag, wind, rotor failures<br/>RK4, 1 kHz"]
+    SENS["Sensor models<br/>IMU · baro · mag · GPS<br/>noise, bias walk, latency, outages"]
+    TWIN["In-process twin<br/>the same C flight code"]
+    PLANT --> SENS
   end
-  subgraph SIM["sim/ — C++20, Eigen"]
+  subgraph MCU["Renode: emulated STM32F407, FreeRTOS"]
     direction TB
-    WIND["Wind<br/>mean + Dryden + 1-cos gusts"]
-    PLANT["Quadrotor, 17 states<br/>rigid body, motor lag, drag<br/>RK4 at 1 kHz"]
-    SENS["Sensors<br/>IMU 1 kHz · mag 100 Hz<br/>baro 50 Hz · GPS 10 Hz"]
-    WIND --> PLANT --> SENS
+    DRV["SPI IMU and I2C barometer drivers"]
+    FW["Flight loops<br/>rate · attitude · position<br/>EKF · rotor-failure detector"]
+    DRV --> FW
   end
-  EKF["estimation/ — error-state EKF, 19 states<br/>C11, float · IMU propagation<br/>GPS · baro · mag updates"]
-  MIX -- "rotor speeds" --> PLANT
-  SENS -- "gyro − bias" --> ATT
-  SENS -- "IMU · GPS · baro · mag" --> EKF
-  EKF -- "pos / vel / attitude" --> POS
-  MATLAB["matlab/<br/>linearize · tune · margins"] -. "qr_ctrl_gains.h" .-> CTRL
-  CTRL -. "same source" .-> FW
-  EKF -. "same source" .-> FW["firmware/<br/>STM32F407 + FreeRTOS<br/>1 kHz / 250 Hz / 50 Hz tasks<br/>tested in Renode"]
-  SIM <== "hardware in the loop:<br/>sensor / motor frames over USART3,<br/>lockstep virtual time" ==> FW
+  GS["ROS 2 ground station<br/>topics · Foxglove · MCAP"]
+  SENS -- "SENSOR frames, 1 kHz<br/>(COBS + CRC-16 over USART3)" --> FW
+  SENS -. "values set in the emulated<br/>IMU and barometer every step" .-> DRV
+  PLAN -- "TRAJ segments<br/>(uplink, pre-flight)" --> FW
+  FW -- "MOTOR frames, 1 kHz<br/>rotor commands, failure flag" --> PLANT
+  FW -- "TELEM, 50 Hz<br/>estimate, σ, biases, timing" --> GS
+  SENS -. "same sensor data" .-> TWIN
 ```
+
+The simulator flies the unmodified firmware in lockstep, one millisecond at a time, beside an in-process twin running the same C flight code. The firmware's tasks, the lockstep and where each piece runs: [docs/architecture.md](docs/architecture.md).
 
 ## Results
 ### Attitude: C controller vs the MATLAB design
@@ -112,14 +126,17 @@ A 10° roll step, flown by the C controller in the nonlinear sim and overlaid on
 
 ![scenarios](docs/plots/scenarios.png)
 
-### Hardware in the loop: hovering on my own firmware
-The firmware on the emulated STM32 flies the simulator's vehicle through its real SPI and I2C drivers, in lockstep over the bridge, against an in-process twin: the same C controller inside the simulator, with the same physics, noise and wind. Gated in CI on every push.
+### Hardware in the loop: my own firmware flying
+The firmware on the emulated STM32 flies the simulator's vehicle through its real SPI and I2C drivers, in lockstep over the bridge, against an in-process twin: the same C code inside the simulator, with the same physics, noise and wind. All six flights are gated in CI on every push ([docs/hil.md](docs/hil.md)).
 
 | Scenario | Frames answered | Max error | Firmware vs in-process twin |
 |---|---|---|---|
-| Hover, full sensor noise | 4000/4000 | 0.7 cm | 0.9 cm |
-| 2 m position step | 4000/4000 | 2.8 cm after 2.5 s | 3.9 cm |
-| 6 m/s side gust | 5000/5000 | 47.9 cm (twin: 47.9 cm) | 0.9 cm |
+| Hover, full sensor noise | 4000/4000 | 0.3 cm | 0.5 cm |
+| 2 m position step | 4000/4000 | 2.9 cm after 2.5 s | 3.9 cm |
+| 6 m/s side gust | 5000/5000 | 47.9 cm (twin: 47.9 cm) | 0.5 cm |
+| Rear-right rotor dies in a noisy hover | 2300/2300 | declared after **17 ms** (twin: 17 ms) | – |
+| Hover on the firmware's own EKF | 6000/6000 | 18.4 cm from the launch point (twin: 18.2 cm) | 1.5 cm |
+| Uploaded minimum-snap figure-8 on the firmware's own EKF | 10275/10275 | 26.0 cm (twin: 25.7 cm) | **2.3 cm** |
 
 ![hil flights](docs/plots/hil_flights.png)
 
@@ -195,6 +212,7 @@ Before the updates, the prediction alone. With no measurement updates, IMU dead 
 | ROS 2 ground station: telemetry from the firmware (or the sim) to topics, Foxglove layout, MCAP recording | ✅ |
 | Minimum-snap trajectories through waypoints, uplinked to the firmware and flown on the estimate | ✅ |
 | Failures gated in CI: rotor-failure detection (sim and firmware), GPS outage and lock-out recovery, gust on the estimate | ✅ |
+| Demo, architecture, results | ✅ |
 
 ## Repository layout
 | Dir | Contents |
@@ -231,6 +249,7 @@ build/sim/qsim_ekf_run --runs 100                       # full EKF Monte Carlo: 
 build/sim/qsim_ekf_flight --seeds 30                    # flying on the estimate: control / navigation / total error
 build/sim/qsim_min_snap --csv trace.csv                 # minimum-snap figure-8: plan, limits, tracking
 build/sim/qsim_failures --seeds 10                      # rotor failures, GPS outage / lock-out, gust on the estimate
+python3 scripts/make_demo.py build/hil/figure8_est.csv logs/ demo.gif   # the demo, from a HIL log and qsim_failures --log-dir logs/
 ```
 
 Build the firmware, check it, and run it on the emulated board:
@@ -261,6 +280,7 @@ scripts/record_flight.sh build/bags/f8 --sim --duration 60 && python3 scripts/pl
 The control design needs MATLAB with the Control System and Symbolic Math toolboxes. `matlab/design_attitude.m` regenerates the gains, margins and reference responses.
 
 ## Documentation
+- [Architecture](docs/architecture.md): the three programs, the firmware's tasks, where each piece of code runs, what CI checks
 - [Conventions](docs/conventions.md): frames (ENU / FLU), quaternions, rotor order
 - [Control design](docs/control_design.md): model, loop shaping, C implementation, cascaded vs geometric comparison
 - [Failures](docs/failures.md): rotor-failure detection and isolation, GPS outages, lock-out recovery, gusts

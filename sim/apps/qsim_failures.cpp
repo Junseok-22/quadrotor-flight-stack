@@ -25,11 +25,14 @@ int main(int argc, char** argv) {
     CsvLogger r1(dir + "/rotor_partial.csv", {"t", "s0", "s1", "s2", "s3", "failed"});
     run_rotor_failure(rc[5], 1, &r1);
     const auto ec = est_failure_cases();
-    const std::vector<std::string> cols = {"t", "ex", "ey", "var_h", "total_err", "resets", "tilt"};
+    const std::vector<std::string> cols = {"t",    "ex", "ey",    "var_h", "total_err", "resets", "tilt",
+                                           "x",    "y",  "est_x", "est_y", "ref_x",     "ref_y"};
     CsvLogger e0(dir + "/gps_outage.csv", cols);
     run_est_failure(ec[0], 1, &e0);
     CsvLogger e1(dir + "/gps_lockout.csv", cols);
     run_est_failure(ec[2], 1, &e1);
+    CsvLogger e2(dir + "/gps_outage_figure8.csv", cols);
+    run_est_failure(ec[1], 1, &e2);
   }
   bool ok = true;
   std::printf("| Rotor failure | Pass | Identified | Latency, worst of %d seeds | Detector peak while healthy |\n", seeds);
