@@ -23,9 +23,8 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ libeigen3-dev libgtest-dev
+        timeout-minutes: 30
+        run: scripts/ci_apt_install.sh cmake ninja-build g++ libeigen3-dev libgtest-dev
 
       - name: Configure
         run: >
@@ -75,9 +74,8 @@ jobs:
           submodules: true  # FreeRTOS kernel
 
       - name: Install ARM toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
+        timeout-minutes: 30
+        run: scripts/ci_apt_install.sh cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
 
       - name: Cross-compile
         run: |
@@ -143,9 +141,9 @@ jobs:
           submodules: true  # FreeRTOS kernel
 
       - name: Install toolchains
+        timeout-minutes: 30
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ libeigen3-dev libgtest-dev \
+          scripts/ci_apt_install.sh cmake ninja-build g++ libeigen3-dev libgtest-dev \
             gcc-arm-none-eabi libnewlib-arm-none-eabi
 
       - name: Build the firmware and the simulator
