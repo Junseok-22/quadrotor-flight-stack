@@ -22,7 +22,7 @@ The controllers and the estimator are heap-free, single-precision C. The same so
 | **Trajectory tracking** | Minimum-snap figure-8 to **5.9 cm RMS**; 9.3 cm flown on the EKF's estimate. Cascaded PID 6.1 cm vs geometric SE(3) 11.3 cm on the analytic figure-8 | unit tests |
 | **Robustness** | **900 flights per push**: 9 scenarios × 2 controllers × 50 seeds of Dryden turbulence, a 10 m/s gust, 10 m waypoint hops, +40% payload, a launch thrown at 120° tilt | CI Monte Carlo |
 | **Real-time firmware** | 1 kHz rate loop over 60,000 iterations: **1.25 µs max jitter**, 2.8 µs max release latency, no misses. The EKF in the rate task takes about 19% of the CPU | Renode tests |
-| **Hardware in the loop** | **10,275 / 10,275 frames**, lossless. On an uploaded figure-8, flying its own EKF, the firmware stays within **2.3 cm** of its in-process twin | CI, every push |
+| **Hardware in the loop** | **10,275 / 10,275 frames**, lossless. On an uploaded figure-8, flying its own EKF, the firmware stays within **1.9 cm** of its in-process twin | CI, every push |
 | **Estimation** | 19-state ES-EKF: average NEES **19.3** against an expected 19; velocity 3.2 cm/s, tilt 0.11°, gyro bias 0.018 °/s | 100-run Monte Carlo |
 | **Failures** | Dead rotor named in **15–17 ms** (17 ms on the firmware), with **no false alarm in 900 flights**. 10 s GPS outages flown within 1.6σ of the filter's prediction; a lock-out at 17σ recovered in 0.5 s | CI, 10 seeds each |
 | **Footprint** | Flight firmware 55.3 KB of flash, 51.4 KB of RAM. The flight code is 13.3 KB: controllers, trajectory evaluator and rotor-failure detector 7.5 KB, EKF 5.8 KB, no static RAM in the controllers. No heap, no stdio, no double precision | CI symbol checks |
@@ -136,7 +136,7 @@ The firmware on the emulated STM32 flies the simulator's vehicle through its rea
 | 6 m/s side gust | 5000/5000 | 47.9 cm (twin: 47.9 cm) | 0.5 cm |
 | Rear-right rotor dies in a noisy hover | 2300/2300 | declared after **17 ms** (twin: 17 ms) | – |
 | Hover on the firmware's own EKF | 6000/6000 | 18.4 cm from the launch point (twin: 18.2 cm) | 1.5 cm |
-| Uploaded minimum-snap figure-8 on the firmware's own EKF | 10275/10275 | 26.0 cm (twin: 25.7 cm) | **2.3 cm** |
+| Uploaded minimum-snap figure-8 on the firmware's own EKF | 10275/10275 | 26.0 cm (twin: 25.7 cm) | **1.9 cm** |
 
 ![hil flights](docs/plots/hil_flights.png)
 
@@ -150,7 +150,7 @@ The cascaded controller flies a 60 s figure-8 on the EKF's estimate alone, over 
 
 The total is the GPS drift's change over the minute, which nothing on board can see. The closed-loop NEES stays inside its band.
 
-On the firmware the same filter runs in the 1 kHz rate task, at about 19% of the CPU. In the loop, the firmware's own EKF flies within 1.5 cm of the in-process twin (2.3 cm on an uploaded minimum-snap figure-8).
+On the firmware the same filter runs in the 1 kHz rate task, at about 19% of the CPU. In the loop, the firmware's own EKF flies within 1.5 cm of the in-process twin (1.9 cm on an uploaded minimum-snap figure-8).
 
 ![ekf flight](docs/plots/ekf_flight.png)
 

@@ -116,6 +116,10 @@ def card(movie, fps, lines, title, seconds):
     plt.close(fig)
 
 
+def twin_gap_cm(d):
+    return 100 * np.hypot(np.hypot(d["x"] - d["twin_x"], d["y"] - d["twin_y"]), d["z"] - d["twin_z"]).max()
+
+
 def act_hil(movie, fps, d):
     """The firmware flies the uploaded figure-8 on its own EKF, beside its twin."""
     t = d["t"]
@@ -138,7 +142,7 @@ def act_hil(movie, fps, d):
 
     az = fig.add_axes([0.64, 0.5, 0.33, 0.2])
     style(az, title="Firmware vs twin, position difference", ylabel="cm")
-    gap = 100 * np.hypot(np.hypot(d["x"] - d["twin_x"], d["y"] - d["twin_y"]), d["z"] - d["twin_z"])
+    gap = 100 * np.hypot(np.hypot(d["x"] - d["twin_x"], d["y"] - d["twin_y"]), d["z"] - d["twin_z"])  # cm
     az.set_xlim(0, t[-1])
     az.set_ylim(0, max(4.0, 1.2 * gap.max()))
     (gl,) = az.plot([], [], color=BLUE, lw=1.6)
@@ -319,11 +323,12 @@ def main():
         ("Everything here is logged from real runs", "the firmware in the loop, and the simulator's "
                                                      "failure scenarios that gate CI"),
     ], "Quadrotor Flight Stack", 3.0)
-    act_hil(m, fps, load(a.hil_csv))
+    hil = load(a.hil_csv)
+    act_hil(m, fps, hil)
     act_outage(m, fps, load(f"{a.failures_dir}/gps_outage_figure8.csv"))
     act_rotor(m, fps, load(f"{a.failures_dir}/rotor_dead.csv"))
     card(m, fps, [
-        ("Firmware in the loop: lossless, within 2.3 cm of its twin", "uploaded minimum-snap figure-8, "
+        (f"Firmware in the loop: lossless, within {twin_gap_cm(hil):.1f} cm of its twin", "uploaded minimum-snap figure-8, "
                                                                      "flown on the firmware's own EKF"),
         ("EKF: consistent, not just accurate", "average NEES 19.3 against an expected 19; "
                                                "10 s GPS outages flown within 1.6σ of its prediction"),

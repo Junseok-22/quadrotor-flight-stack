@@ -47,7 +47,7 @@ A `TRAJ` message ([bridge_proto.h](../firmware/lib/bridge/bridge_proto.h)) carri
 
 The `figure8_est` HIL scenario flies one lap this way on the firmware's own EKF, beside the in-process twin flying the same plan through the same C evaluator. In CI:
 - **Upload:** all 8 segments arrived ("trajectories 1/0 bad"), and 10275 of 10275 frames were answered.
-- **Firmware vs twin:** the firmware flew within **2.3 cm** of its twin.
+- **Firmware vs twin:** the firmware flew within **1.9 cm** of its twin.
 - **Error from the launch point:** 26 cm for the firmware, 25.7 cm for the twin. That's mostly the navigation error both share ([hil.md](hil.md)).
 
 ## Run it
