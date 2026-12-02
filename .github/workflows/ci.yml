@@ -22,8 +22,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Cache apt packages
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-archives
+          key: apt-sim-${{ hashFiles('scripts/ci_apt_install.sh') }}-v1
+
       - name: Install dependencies
         timeout-minutes: 30
+        env:
+          APT_ARCHIVES: /home/runner/apt-archives
         run: scripts/ci_apt_install.sh cmake ninja-build g++ libeigen3-dev libgtest-dev
 
       - name: Configure
@@ -73,8 +81,16 @@ jobs:
         with:
           submodules: true  # FreeRTOS kernel
 
+      - name: Cache apt packages
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-archives
+          key: apt-firmware-${{ hashFiles('scripts/ci_apt_install.sh') }}-v1
+
       - name: Install ARM toolchain
         timeout-minutes: 30
+        env:
+          APT_ARCHIVES: /home/runner/apt-archives
         run: scripts/ci_apt_install.sh cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
 
       - name: Cross-compile
@@ -132,7 +148,7 @@ jobs:
   hil:
     name: hil (simulator <-> firmware in renode)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       RENODE_VERSION: 1.17.1
     steps:
@@ -140,8 +156,16 @@ jobs:
         with:
           submodules: true  # FreeRTOS kernel
 
+      - name: Cache apt packages
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-archives
+          key: apt-hil-${{ hashFiles('scripts/ci_apt_install.sh') }}-v1
+
       - name: Install toolchains
         timeout-minutes: 30
+        env:
+          APT_ARCHIVES: /home/runner/apt-archives
         run: |
           scripts/ci_apt_install.sh cmake ninja-build g++ libeigen3-dev libgtest-dev \
             gcc-arm-none-eabi libnewlib-arm-none-eabi
