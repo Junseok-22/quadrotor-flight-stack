@@ -13,7 +13,7 @@ The controllers and the estimator are heap-free, single-precision C. The same so
 
 ![demo](docs/media/demo.gif)
 
-*Rendered from logged runs ([`make_demo.py`](scripts/make_demo.py)): the firmware in the loop flying an uploaded figure-8 on its own EKF, a 10 s GPS outage, and a dead rotor being named.*
+*Rendered from logged runs ([`make_demo.py`](scripts/make_demo.py)): the firmware in the loop flying an uploaded figure-8 on its own EKF, a 10 s GPS outage, and a dead rotor being named. Also as a 24 fps video: [demo.mp4](docs/media/demo.mp4).*
 
 ## Results at a glance
 | | Result | Checked by |
@@ -249,7 +249,7 @@ build/sim/qsim_ekf_run --runs 100                       # full EKF Monte Carlo: 
 build/sim/qsim_ekf_flight --seeds 30                    # flying on the estimate: control / navigation / total error
 build/sim/qsim_min_snap --csv trace.csv                 # minimum-snap figure-8: plan, limits, tracking
 build/sim/qsim_failures --seeds 10                      # rotor failures, GPS outage / lock-out, gust on the estimate
-python3 scripts/make_demo.py build/hil/figure8_est.csv logs/ demo.gif   # the demo, from a HIL log and qsim_failures --log-dir logs/
+python3 scripts/make_demo.py build/hil/figure8_est.csv logs/ demo.gif --fps 24 --mp4 demo.mp4   # the demo, from a HIL log and qsim_failures --log-dir logs/
 ```
 
 Build the firmware, check it, and run it on the emulated board:

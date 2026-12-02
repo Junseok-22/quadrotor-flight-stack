@@ -8,7 +8,8 @@
 Usage: python3 scripts/make_demo.py HIL_CSV FAILURES_DIR out.gif [--fps 12] [--mp4 out.mp4]
   HIL_CSV:      scripts/run_hil.sh -- --scenario figure8_est --log figure8_est.csv
   FAILURES_DIR: qsim_failures --seeds 1 --log-dir DIR
---mp4 needs ffmpeg on the PATH.
+--mp4 needs ffmpeg on the PATH (without root: pip install imageio-ffmpeg in a venv, and put
+the binary it ships, imageio_ffmpeg.get_ffmpeg_exe(), on the PATH as ffmpeg).
 """
 import argparse
 
@@ -163,7 +164,7 @@ def act_hil(movie, fps, d):
         R = rot(*np.radians([d["roll"][k], d["pitch"][k], d["yaw"][k]]))
         veh = draw_vehicle(ax, d["x"][k], d["y"][k], R, 2.5)
         trail.set_data(d["x"][: k + 1], d["y"][: k + 1])
-        clock.set_text(f"t = {t[k]:4.1f} s   (1x)")
+        clock.set_text(f"t = {t[k]:4.1f} s   ({stride * (t[1] - t[0]) * fps:.2g}x)")
         gl.set_data(t[: k + 1], gap[: k + 1])
         gtxt.set_text(f"max so far {gap[: k + 1].max():.1f} cm")
         for i, b in enumerate(bars):
@@ -227,7 +228,7 @@ def act_outage(movie, fps, d, t0=16.0, t1=40.0, speed=2.0, out=(20.0, 30.0)):
             ban = banner(ax, f"GPS LOST   {t[k] - out[0]:4.1f} s", RED)
         elif out[1] <= t[k] < out[1] + 3:
             ban = banner(ax, "GPS BACK, fixes accepted", GREEN)
-        clock.set_text(f"t = {t[k]:4.1f} s   ({speed:g}x)")
+        clock.set_text(f"t = {t[k]:4.1f} s   ({stride * (t[1] - t[0]) * fps:.2g}x)")
         m = slice(i0, k + 1)
         dm = np.where(t[m] <= out[1], drift[m], np.nan)
         sm = np.where(t[m] <= out[1], 3 * sig[m], np.nan)
@@ -289,7 +290,7 @@ def act_rotor(movie, fps, d, threshold=0.5, slow=40.0, t_from=-0.06):
         if t[k] >= 0:
             ban = banner(ar, f"{NAMES[rotor]} rotor dies" if k < det_k else
                          f"DECLARED: {NAMES[rotor]}, after {1e3 * t[det_k]:.0f} ms", RED)
-        clock.set_text(f"{tm[k]:+5.0f} ms   (1/{slow:g} speed)")
+        clock.set_text(f"{tm[k]:+5.0f} ms   (1/{1.0 / (stride * dt * fps):.0f} speed)")
         movie.grab(fig)
     movie.hold(fig, int(2.5 * fps))
     plt.close(fig)
