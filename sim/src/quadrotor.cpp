@@ -41,7 +41,7 @@ double Quadrotor::hover_rotor_speed() const {
 }
 
 Wrench Quadrotor::wrench(const State& s, const Vec4& rotor_speed, const Environment& env) const {
-  const Vec4 f = params_.k_thrust * rotor_speed.array().square();
+  const Vec4 f = (params_.k_thrust * rotor_speed.array().square()).cwiseProduct(env.rotor_effectiveness.array());
   const Vec4 tt = allocation_ * f;  // [thrust, tau_x, tau_y, tau_z]
 
   // Drag acts on velocity relative to the air, expressed in the body frame.

@@ -8,6 +8,7 @@
 #include "bsp.h"
 #include "estimator.h"
 #include "qr_ctrl.h"
+#include "qr_fdi.h"
 #include "qr_math.h"
 #include "qr_pos.h"
 #include "queue.h"
@@ -54,6 +55,9 @@ static lps25hb_t *s_baro;
 static volatile bool s_baro_zero;
 static hil_sensor_check_t s_check;
 static volatile uint32_t s_arm_gen; /* bumped at arming: the outer loops restart */
+static qr_fdi_t s_fdi;               /* rotor-failure detection, rate task only */
+static volatile int32_t s_fdi_failed = -1;
+static volatile uint32_t s_fdi_at_seq;
 
 #define MAILBOX(name, type)        \
   static StaticQueue_t name##_ctl; \
@@ -181,6 +185,10 @@ static void rate_task(void *arg) {
   qr_ctrl_init(&ctrl, &cfg);
 
   TickType_t wake = xTaskGetTickCount();
+  qr_fdi_config_t fc;
+  qr_fdi_config_default(&fc);
+  qr_fdi_init(&s_fdi, &fc, 600.45f); /* hover rotor speed of the design model */
+  float applied[4] = {600.45f, 600.45f, 600.45f, 600.45f}; /* the command the plant flies this step */
   bool hil = false, preflight = false;
   uint64_t last_us = 0;
   uint32_t rate_cycles_prev = 0; /* the previous step's whole rate-task time, estimator included */
@@ -258,7 +266,18 @@ static void rate_task(void *arg) {
     qr_ctrl_rate_step(&ctrl, rate, a.thrust, out.rotor_cmd);
     (void)xQueueOverwrite(s_rate_box, &out);
     if (hil) {
-      bridge_send_motor(frame.seq, out.rotor_cmd);
+      /* Rotor failure detection on the gyro and the command the plant flies over this
+         step (the one sent with the previous frame). Raw gyro: a bias cancels. */
+      const int was = s_fdi_failed;
+      const int failed = qr_fdi_step(&s_fdi, gyro, applied);
+      if (failed >= 0 && was < 0) {
+        s_fdi_failed = failed;
+        s_fdi_at_seq = frame.seq;
+      }
+      for (int i = 0; i < 4; ++i) applied[i] = out.rotor_cmd[i];
+      const uint8_t mflags =
+          failed >= 0 ? (uint8_t)(BRIDGE_MOTOR_ROTOR_FAILED | ((unsigned)failed << 1)) : (uint8_t)0u;
+      bridge_send_motor(frame.seq, out.rotor_cmd, mflags);
       /* Everything this step transmits goes out together, right after the command, while
          the link is quiet between SENSOR frames (telemetry then reports the estimate as
          of the previous step). Sent after the estimator step instead, a TELEM burst can
@@ -434,3 +453,8 @@ bool flight_loops_baro_sample(baro_out_t *out) {
 void flight_loops_baro_zero(void) { s_baro_zero = true; }
 
 void flight_loops_hil_check(hil_sensor_check_t *out) { *out = s_check; }
+
+int flight_loops_rotor_failure(uint32_t *at_seq) {
+  if (at_seq) *at_seq = s_fdi_at_seq;
+  return s_fdi_failed;
+}

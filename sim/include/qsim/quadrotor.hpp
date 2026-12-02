@@ -55,6 +55,8 @@ struct QuadState {
 struct Environment {
   Vec3 wind_world = Vec3::Zero();   // air velocity [m/s]
   Vec3 force_world = Vec3::Zero();  // extra disturbance force [N]
+  // Per-rotor effectiveness (thrust and drag torque), for failures: 1 healthy, 0 dead.
+  Vec4 rotor_effectiveness = Vec4::Ones();
 };
 
 class Quadrotor {

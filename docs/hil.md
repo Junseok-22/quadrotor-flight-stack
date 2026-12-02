@@ -48,13 +48,14 @@ The gyro reading is at most one IMU sample old. The model, like the chip, latche
 **Cost.** Feeding takes 7–9 ms of wall time per step, and `run_for` another 2.5–25 ms. That stepped call depends heavily on host thread scheduling: it varied tenfold between sessions on the same machine. A HIL flight with fed sensors runs at about 0.04–0.1× real time. Feeding is the obvious thing to speed up, for example by batching steps.
 
 ## Flight suite (CI)
-[`scripts/hil_suite.sh`](../scripts/hil_suite.sh) flies five scenarios. Each runs in a fresh Renode, with the emulated sensors fed every step, alongside an **in-process twin**: the same C controller inside the simulator (`qsim::ClosedLoop`), with the same physics, sensor noise seed and wind. The firmware on the emulated MCU has to fly like its twin, and the CI `hil` job runs the suite on every push.
+[`scripts/hil_suite.sh`](../scripts/hil_suite.sh) flies six scenarios. Each runs in a fresh Renode, with the emulated sensors fed every step, alongside an **in-process twin**: the same C controller inside the simulator (`qsim::ClosedLoop`), with the same physics, sensor noise seed and wind. The firmware on the emulated MCU has to fly like its twin, and the CI `hil` job runs the suite on every push.
 
 | Scenario | Flight | Gated on |
 |---|---|---|
 | `hover_noisy` | 4 s hover with the full sensor noise model (gyro and accelerometer noise and bias, barometer noise and drift) | error < 5 cm; within 5 cm of the twin; tilt < 5° |
 | `step_2m` | a 2 m step in x, from rest | error < 5 cm after 2.5 s; final < 2 cm; within 8 cm of the twin; tilt < 40° |
 | `gust` | hover through a 6 m/s, 1-cosine side gust (0.5 s rise, 1.5 s hold) | peak < 60 cm; final < 30 cm; within 8 cm of the twin; tilt < 30° |
+| `rotor_fail` | the rear-right rotor dies 2 s into a noisy hover; the firmware's failure detector (in the rate task) must flag it in the `MOTOR` frames ([failures.md](failures.md)) | the right rotor, within 50 ms, never before; any flag in another scenario fails it |
 | `figure8_est` | a **minimum-snap figure-8** planned by the simulator ([trajectory.md](trajectory.md)), uploaded to the firmware as TRAJ frames during pre-flight, and flown for one lap on the firmware's EKF, beside the twin flying the same plan | error from the launch-relative reference < 50 cm; within 10 cm of the twin; tilt < 25° |
 | `hover_est` | **flying on the estimate:** the firmware's own EKF and the twin's, on the full sensor models, GPS and magnetometer in the frames; 2 s of pre-flight frames (vehicle held) let both filters converge, then 4 s of hover relative to home | error from the launch point < 30 cm; within 10 cm of the twin; tilt < 5° |
 

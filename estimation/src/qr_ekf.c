@@ -378,6 +378,35 @@ static uint32_t history_at(const qr_ekf_t *f, float age) {
   return best;
 }
 
+/* Lock-out recovery: shift position and velocity so the fix (taken at history entry k)
+ * matches, and give them the fix's uncertainty with no correlations. The history moves
+ * with them (through the correction sums), as for any correction. */
+static void gps_reset(qr_ekf_t *f, uint32_t k, const float pos[3], const float vel[3], const float pos_sigma[3],
+                      const float vel_sigma[3]) {
+  for (int i = 0; i < 3; ++i) {
+    const float dp = pos[i] - (f->hist_p[k][i] + f->corr_p[i] + f->x.dg[i]);
+    const float dv = vel[i] - (f->hist_v[k][i] + f->corr_v[i]);
+    f->x.p[i] += dp;
+    f->x.v[i] += dv;
+    f->corr_p[i] += dp;
+    f->corr_v[i] += dv;
+  }
+  for (int r = 0; r < 6; ++r) {
+    const int row = r < 3 ? QR_EKF_P + r : QR_EKF_V + r - 3;
+    for (int j = 0; j < N; ++j) {
+      f->P[row * N + j] = 0.0f;
+      f->P[j * N + row] = 0.0f;
+    }
+  }
+  for (int i = 0; i < 3; ++i) {
+    const float dg = f->P[(QR_EKF_DG + i) * (N + 1)];
+    f->P[(QR_EKF_P + i) * (N + 1)] = pos_sigma[i] * pos_sigma[i] + dg; /* the fix, drift included */
+    f->P[(QR_EKF_V + i) * (N + 1)] = vel_sigma[i] * vel_sigma[i];
+  }
+  f->gps_reject_streak = 0;
+  ++f->gps_resets;
+}
+
 int qr_ekf_update_gps(qr_ekf_t *f, const float pos[3], const float vel[3], float age,
                       const float pos_sigma[3], const float vel_sigma[3]) {
   const uint32_t rejected = f->gps.rejected;
@@ -397,6 +426,7 @@ int qr_ekf_update_gps(qr_ekf_t *f, const float pos[3], const float vel[3], float
   mat3_mul(R, Sf, RS);
   const float t2 = 0.5f * tau * tau;
   memset(f->dx, 0, sizeof f->dx);
+  const uint32_t rejected_before_pos = f->gps.rejected;
   for (int i = 0; i < 3; ++i) {
     float h[N] = {0};
     h[QR_EKF_P + i] = 1.0f;
@@ -418,6 +448,8 @@ int qr_ekf_update_gps(qr_ekf_t *f, const float pos[3], const float vel[3], float
     (void)fuse(f, h, vel[i] - (f->hist_v[k][i] + f->corr_v[i]), vel_sigma[i] * vel_sigma[i], &f->gps);
   }
   inject(f);
+  f->gps_reject_streak = f->gps.rejected != rejected_before_pos ? f->gps_reject_streak + 1u : 0u;
+  if (f->gps_reject_streak >= QR_EKF_GPS_RESET_FIXES) gps_reset(f, k, pos, vel, pos_sigma, vel_sigma);
   return (int)(f->gps.rejected - rejected);
 }
 

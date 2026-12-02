@@ -60,6 +60,7 @@ void merge(Aggregate& a, const ScenarioResult& r) {
     w.recover_time = std::max(w.recover_time, r.recover_time);
     w.saturated_frac = std::max(w.saturated_frac, r.saturated_frac);
     w.max_wind = std::max(w.max_wind, r.max_wind);
+    w.fdi_peak_shortfall = std::max(w.fdi_peak_shortfall, r.fdi_peak_shortfall);
   }
   ++a.runs;
   a.rms.push_back(r.rms_err);
@@ -80,8 +81,8 @@ std::string report(const std::vector<Aggregate>& aggs, int seeds) {
   const char* max_h = mc ? "Max err [cm] p50 / worst" : "Max err [cm]";
   o << "| Scenario | Controller | Pass | " << rms_h << " | " << max_h << " | Final err [cm] | "
        "Settle [s] | Max tilt [deg] | Min alt [m] | Mission [s] | Overshoot [cm] | "
-       "Cross-track [cm] | Recover [s] | Mixer sat [%] | Peak wind [m/s] |\n";
-  o << "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+       "Cross-track [cm] | Recover [s] | Mixer sat [%] | Peak wind [m/s] | Rotor-failure detector peak [N] |\n";
+  o << "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
   for (const Aggregate& a : aggs) {
     const ScenarioResult& w = a.worst;
     const bool mission = !a.s->waypoints.empty();
@@ -98,7 +99,8 @@ std::string report(const std::vector<Aggregate>& aggs, int seeds) {
       << (mission ? num(w.max_overshoot, 100, 1) : "–") << " | "
       << (mission ? num(w.max_cross_track, 100, 1) : "–") << " | "
       << (std::isfinite(a.s->limits.recover_time) ? num(w.recover_time, 1, 2) : "–") << " | "
-      << num(w.saturated_frac, 100, 1) << " | " << num(w.max_wind, 1, 1) << " |\n";
+      << num(w.saturated_frac, 100, 1) << " | " << num(w.max_wind, 1, 1) << " | " << num(w.fdi_peak_shortfall, 1, 2)
+      << " |\n";
   }
   o << "\nWorst case over " << seeds << (seeds == 1 ? " seed" : " seeds")
     << " (sensor noise and turbulence) per metric.\n";

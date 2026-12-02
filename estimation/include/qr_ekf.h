@@ -24,6 +24,7 @@ extern "C" {
 
 #define QR_EKF_N 19
 enum { QR_EKF_P = 0, QR_EKF_V = 3, QR_EKF_TH = 6, QR_EKF_BA = 9, QR_EKF_BG = 12, QR_EKF_DG = 15, QR_EKF_DB = 18 };
+#define QR_EKF_GPS_RESET_FIXES 5 /* fixes in a row with a position component gated out */
 #define QR_EKF_HIST 256 /* nominal-state history for delayed measurements: 256 IMU samples */
 
 typedef struct {
@@ -71,6 +72,9 @@ typedef struct {
   uint8_t nzc[QR_EKF_N][QR_EKF_N], nzn[QR_EKF_N];
   float cached_dt, decay[4], Qd[QR_EKF_N];
   qr_ekf_counts_t gps, baro, mag;
+  /* GPS lock-out recovery: fixes in a row with a position component the gate rejected, and
+     the resets that ended such runs (QR_EKF_GPS_RESET_FIXES). */
+  uint32_t gps_reject_streak, gps_resets;
   float dx[QR_EKF_N];                            /* error-state estimate during an update */
   float scratch[2][QR_EKF_N * QR_EKF_N];         /* Phi and Phi P, kept here rather than on the stack */
 } qr_ekf_t;
@@ -89,7 +93,11 @@ void qr_ekf_predict(qr_ekf_t *f, const float gyro[3], const float accel[3], floa
 
 /* GPS position and velocity (world ENU), measured `age` seconds before the latest IMU
  * sample (the receiver's latency). Position is p + dg + white noise; velocity v + white
- * noise. Sigmas are the white parts, 1-sigma per axis. */
+ * noise. Sigmas are the white parts, 1-sigma per axis.
+ * Lock-out recovery: when the gate rejects a position component of each of
+ * QR_EKF_GPS_RESET_FIXES fixes in a row (a confident filter that is wrong, or a receiver
+ * that jumped), the filter believes the GPS again: position and velocity are reset to the
+ * fix, with the fix's uncertainty and no correlations. Counted in gps_resets. */
 int qr_ekf_update_gps(qr_ekf_t *f, const float pos[3], const float vel[3], float age,
                       const float pos_sigma[3], const float vel_sigma[3]);
 

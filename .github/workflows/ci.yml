@@ -56,6 +56,13 @@ jobs:
           if [ -f scenario_report.md ]; then
             { echo "## Scenario Monte Carlo"; echo; cat scenario_report.md; } >> "$GITHUB_STEP_SUMMARY"
           fi
+      # Rotor failures, GPS outages and lock-out, a gust on the estimate, over 10 seeds each.
+      - name: Failure scenarios (10 seeds)
+        if: matrix.name == 'release'
+        run: |
+          set -o pipefail
+          build/sim/qsim_failures --seeds 10 | tee failures.md
+          { echo "## Failure scenarios"; echo; cat failures.md; } >> "$GITHUB_STEP_SUMMARY"
 
   firmware:
     name: firmware (cortex-m4, renode)

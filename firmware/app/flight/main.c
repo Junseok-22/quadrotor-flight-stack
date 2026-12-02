@@ -84,6 +84,9 @@ static void print_bridge(void) {
                  " us, wake max %" PRIu32 " us\n",
                  b.frames_rx, b.frames_tx, b.crc_errors, b.bad_frames, b.overflows, b.seq_gaps, b.rx_dropped,
                  b.tx_dropped_bytes, b.uart_overruns, b.traj_uploads, b.traj_errors, b.rx_frame_us_max, b.wake_us_max);
+  uint32_t fdi_seq;
+  const int failed = flight_loops_rotor_failure(&fdi_seq);
+  if (failed >= 0) console_printf("fdi  rotor %d failed, declared at frame %" PRIu32 "\n", failed, fdi_seq);
   est_stats_t e;
   est_get_stats(&e);
   if (e.predicts > 0) {

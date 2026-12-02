@@ -498,3 +498,32 @@ TEST(QrEkfAlign, RecoversAttitudeFromGravityAndField) {
     EXPECT_NEAR(dot, 1.0, 1e-6) << "trial " << trial;
   }
 }
+
+// A confident filter and a GPS that jumped 20 m: the gate rejects the fixes, and after
+// QR_EKF_GPS_RESET_FIXES in a row the filter believes the GPS again.
+TEST(QrEkfUpdate, GpsLockOutIsRecovered) {
+  qr_ekf_t f;
+  float sig[QR_EKF_N] = {};
+  for (int i = 0; i < 3; ++i) {
+    sig[QR_EKF_P + i] = 0.1f;
+    sig[QR_EKF_V + i] = 0.05f;
+  }
+  const auto x0 = level_at_origin();
+  auto prm = with_sensors();
+  prm.gate_sigma = 5.0f;
+  qr_ekf_init(&f, &prm, &x0, sig);
+  const float g[3] = {0, 0, 0}, a[3] = {0, 0, kG}, pos[3] = {20.0f, 0, 0}, vel[3] = {0, 0, 0};
+  const float ps[3] = {0.2f, 0.2f, 0.4f}, vs[3] = {0.05f, 0.05f, 0.1f};
+  for (int fix = 0; fix < QR_EKF_GPS_RESET_FIXES; ++fix) {
+    for (int k = 0; k < 100; ++k) qr_ekf_predict(&f, g, a, kDt);
+    EXPECT_LT(f.x.p[0], 1.0f) << "fix " << fix << " should still be gated out";
+    qr_ekf_update_gps(&f, pos, vel, 0.0f, ps, vs);
+  }
+  EXPECT_EQ(f.gps_resets, 1u);
+  EXPECT_NEAR(f.x.p[0], 20.0f, 0.01f);
+  EXPECT_NEAR(sigma_of(f, QR_EKF_P), 0.2f, 1e-3f);
+  for (int k = 0; k < 100; ++k) qr_ekf_predict(&f, g, a, kDt);  // and fixes are fused again
+  const uint32_t fused = f.gps.fused;
+  qr_ekf_update_gps(&f, pos, vel, 0.0f, ps, vs);
+  EXPECT_EQ(f.gps.fused, fused + 6u);
+}

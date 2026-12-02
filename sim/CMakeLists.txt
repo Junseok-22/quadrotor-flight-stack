@@ -16,11 +16,14 @@ add_library(qsim_loop src/closed_loop.cpp src/ekf_params.cpp src/trajectory.cpp 
 target_link_libraries(qsim_loop PUBLIC qsim qr_ctrl qr_ekf PRIVATE qr_warnings)
 
 # Estimation: the C error-state EKF (estimation/) against the simulator's sensors.
-add_library(qsim_est src/ekf_drift.cpp src/ekf_run.cpp src/ekf_flight.cpp)
+add_library(qsim_est src/ekf_drift.cpp src/ekf_run.cpp src/ekf_flight.cpp src/failures.cpp)
 target_link_libraries(qsim_est PUBLIC qsim_loop PRIVATE qr_warnings)
 
 add_executable(qsim_ekf_drift apps/qsim_ekf_drift.cpp)
 target_link_libraries(qsim_ekf_drift PRIVATE qsim_est qr_warnings)
+
+add_executable(qsim_failures apps/qsim_failures.cpp)
+target_link_libraries(qsim_failures PRIVATE qsim_est qr_warnings)
 
 add_executable(qsim_min_snap apps/qsim_min_snap.cpp)
 target_link_libraries(qsim_min_snap PRIVATE qsim_loop qr_warnings)
@@ -82,7 +85,8 @@ add_executable(qsim_tests
   test/test_ekf_propagation.cpp
   test/test_ekf_updates.cpp
   test/test_ekf_flight.cpp
-  test/test_min_snap.cpp)
+  test/test_min_snap.cpp
+  test/test_failures.cpp)
 target_link_libraries(qsim_tests PRIVATE qsim qsim_loop qsim_est GTest::gtest_main qr_warnings)
 target_compile_definitions(qsim_tests PRIVATE QR_REPO_DIR="${PROJECT_SOURCE_DIR}")
 # NO_PRETTY_VALUES: keep the scenario names in CTest instead of the parameter index.

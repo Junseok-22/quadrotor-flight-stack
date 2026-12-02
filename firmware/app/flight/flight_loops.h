@@ -54,4 +54,8 @@ void flight_loops_hil_check(hil_sensor_check_t *out);
 /* Snapshot loop id's timing window and start a new one (short critical section). */
 void flight_loops_take_stats(loop_id_t id, loop_report_t *r);
 
+/* The rotor the failure detector declared failed (and the SENSOR frame it was declared
+ * at), or -1. In the loop only. */
+int flight_loops_rotor_failure(uint32_t *at_seq);
+
 #endif /* FLIGHT_LOOPS_H */

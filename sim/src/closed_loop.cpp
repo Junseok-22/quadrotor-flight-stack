@@ -24,7 +24,7 @@ void to_f4(const Quat& q, float out[4]) {
 ClosedLoop::ClosedLoop(const ClosedLoopConfig& cfg, const QuadParams& params)
     : cfg_(cfg),
       quad_(params),
-      sensor_params_(cfg.ideal_sensors ? SensorParams::ideal() : SensorParams{}),
+      sensor_params_(cfg.sensors ? *cfg.sensors : cfg.ideal_sensors ? SensorParams::ideal() : SensorParams{}),
       sensors_(sensor_params_, cfg.seed, cfg.dt),
       ref_(hold(Vec3::Zero())) {
   qr_ctrl_config_t c;
@@ -48,6 +48,10 @@ ClosedLoop::ClosedLoop(const ClosedLoopConfig& cfg, const QuadParams& params)
   rotor_pending_ = rotor_active_ = state_.rotor_speed;
   thrust_ = params.body.mass * params.body.gravity;
   if (cfg.estimate) ekf_ = std::make_unique<qr_ekf_t>();
+  qr_fdi_config_t fc;
+  qr_fdi_config_default(&fc);  // the design model (as on the vehicle), not the plant flown
+  fc.dt = static_cast<float>(cfg.dt);
+  qr_fdi_init(&fdi_, &fc, static_cast<float>(quad_.hover_rotor_speed()));
 }
 
 namespace {
@@ -178,6 +182,12 @@ void ClosedLoop::step(const Environment& env) {
 
   // Rotor command computed last tick is applied over this tick.
   rotor_active_ = rotor_pending_;
+  {
+    float g[3], u[4];
+    to_f3(meas.imu->gyro, g);  // raw: a gyro bias cancels in the detector's window
+    for (int i = 0; i < 4; ++i) u[i] = static_cast<float>(rotor_active_(i));
+    qr_fdi_step(&fdi_, g, u);
+  }
   float w[4];
   const bool pos_tick = tick_ % static_cast<std::uint64_t>(cfg_.pos_divider) == 0;
 

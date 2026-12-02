@@ -68,6 +68,11 @@ typedef struct {
   uint8_t flags;          /* BRIDGE_SENSOR_* */
 } bridge_sensor_t;
 
+/* MOTOR flags: the rotor-failure detector (control/qr_fdi) has declared a rotor failed;
+   which one is in bits 1-2. */
+#define BRIDGE_MOTOR_ROTOR_FAILED (1u << 0)
+#define BRIDGE_MOTOR_FAILED_ROTOR(flags) (((flags) >> 1) & 3u)
+
 typedef struct {
   uint32_t seq;           /* firmware frame counter */
   uint32_t sensor_seq;    /* SENSOR frame these commands were computed from */

@@ -17,9 +17,11 @@
 // collective thrust is the hover thrust divided by the true tilt.
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "qr_ctrl.h"
 #include "qr_ekf.h"
+#include "qr_fdi.h"
 #include "qr_geom.h"
 #include "qr_math.h"
 #include "qr_pos.h"
@@ -48,6 +50,9 @@ struct ClosedLoopConfig {
   // Before the flight the filter runs this long with the vehicle held still at its start
   // point (on the launch pad): it converges, then home is set. 0: start in the air.
   double estimator_warmup = 5.0;  // [s]
+  // The sensor models flown, when set (failures, e.g. GPS outages); else the defaults, or
+  // ideal sensors with ideal_sensors.
+  std::optional<SensorParams> sensors;
 };
 
 // Filter parameters matching a sensor model. model_drifts false treats the GPS and
@@ -82,6 +87,8 @@ class ClosedLoop {
   const qr_ekf_t* ekf() const { return ekf_ready_ ? ekf_.get() : nullptr; }
   const SensorSuite& sensors() const { return sensors_; }
   const Vec3& home_offset() const { return home_offset_; }
+  // Rotor failure detection (control/qr_fdi), running on the gyro and the commands.
+  const qr_fdi_t& fdi() const { return fdi_; }
 
  private:
   void attitude_tick(const float q[4]);
@@ -95,6 +102,7 @@ class ClosedLoop {
   std::unique_ptr<qr_ekf_t> ekf_;
   bool ekf_ready_ = false;
   Vec3 home_offset_ = Vec3::Zero();  // home estimate - launch point (estimate mode)
+  qr_fdi_t fdi_{};
   qr_ctrl_t ctrl_{};
   qr_pos_t pos_{};
   qr_geom_t geom_{};

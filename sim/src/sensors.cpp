@@ -56,6 +56,10 @@ ImuSample Imu::sample(const Truth& truth) {
   const double sq = std::sqrt(dt_);
   gyro_bias_ += p_.gyro_bias_random_walk * sq * rng_.normal3();
   accel_bias_ += p_.accel_bias_random_walk * sq * rng_.normal3();
+  if (!stepped_ && truth.t >= p_.accel_bias_step_time) {
+    accel_bias_ += p_.accel_bias_step;
+    stepped_ = true;
+  }
 
   Vec3 gyro = truth.x.w + gyro_bias_ + (p_.gyro_noise_density / sq) * rng_.normal3();
   Vec3 accel = truth.specific_force_b + accel_bias_ + (p_.accel_noise_density / sq) * rng_.normal3();
@@ -103,7 +107,8 @@ GpsSample Gps::sample(const Truth& now) {
   for (int i = 0; i < 3; ++i) {
     drift_(i) = gauss_markov(drift_(i), dt, p_.pos_drift_sigma(i), p_.pos_drift_tau, rng_.normal());
   }
-  const Vec3 pos = old.x.p + drift_ + p_.pos_noise.cwiseProduct(rng_.normal3());
+  Vec3 pos = old.x.p + drift_ + p_.pos_noise.cwiseProduct(rng_.normal3());
+  if (now.t >= p_.glitch_start && now.t < p_.glitch_end) pos += p_.glitch_offset;
   const Vec3 vel = old.x.v + p_.vel_noise.cwiseProduct(rng_.normal3());
   return {old.t, now.t, pos, vel};
 }
@@ -119,7 +124,7 @@ std::uint64_t SensorSuite::period_ticks(double rate_hz, double sim_dt) {
 }
 
 SensorSuite::SensorSuite(const SensorParams& p, std::uint64_t seed, double sim_dt)
-    : imu_(p.imu, seed), baro_(p.baro, seed), mag_(p.mag, seed), gps_(p.gps, seed, sim_dt),
+    : params_(p), imu_(p.imu, seed), baro_(p.baro, seed), mag_(p.mag, seed), gps_(p.gps, seed, sim_dt),
       imu_period_(period_ticks(p.imu.rate_hz, sim_dt)),
       baro_period_(period_ticks(p.baro.rate_hz, sim_dt)),
       mag_period_(period_ticks(p.mag.rate_hz, sim_dt)),
@@ -131,7 +136,11 @@ SensorOutput SensorSuite::update(std::uint64_t tick, const Truth& truth) {
   if (tick % imu_period_ == 0) out.imu = imu_.sample(truth);
   if (tick % baro_period_ == 0) out.baro = baro_.sample(truth);
   if (tick % mag_period_ == 0) out.mag = mag_.sample(truth);
-  if (tick % gps_period_ == 0) out.gps = gps_.sample(truth);
+  if (tick % gps_period_ == 0) {
+    bool outage = false;
+    for (const auto& [t0, t1] : params_.gps.outages) outage |= truth.t >= t0 && truth.t < t1;
+    if (!outage) out.gps = gps_.sample(truth);
+  }
   return out;
 }
 

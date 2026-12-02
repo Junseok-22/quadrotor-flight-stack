@@ -9,7 +9,7 @@ A quadrotor flight stack built from scratch. It has:
 - bare-metal STM32F407 firmware, tested on an emulated board in Renode
 - hardware in the loop: the simulator flies that firmware, in lockstep, over a UART link
 
-Under way: failure handling.
+Next: the demo video, the architecture diagram and the final results.
 
 The controllers are one heap-free, single-precision C library. The same source runs in the simulator and cross-compiles for a Cortex-M4.
 
@@ -41,6 +41,11 @@ The controllers are one heap-free, single-precision C library. The same source r
 
   Derivation in [docs/ekf.md](docs/ekf.md).
 - **Minimum-snap trajectories, planned on the ground and flown by the firmware.** Waypoints become 7th-order polynomial segments minimizing snap, solved exactly as a KKT system. Speed and acceleration limits come from one exact time-scaling factor: in normalized time, the optimal coefficients don't change. The plan is uploaded over the bridge, and the firmware's position loop flies it from home with velocity and acceleration feed-forward. A figure-8 through 8 waypoints is tracked to **5.9 cm RMS** (6.4 cm on the analytic lemniscate), and to 9.3 cm on the EKF's estimate.
+- **Failures, detected and flown through.**
+  - **Rotor failures:** a dead rotor is named in **15–17 ms** by a torque-residual detector in plain C, in the simulator and on the firmware in the loop. Partial failures take 23–31 ms.
+  - **No false alarms:** none in 900 Monte Carlo flights, through turbulence, gusts, aggressive missions, payload and a tumbling launch, with a 4.5× margin under the threshold.
+  - **GPS outages:** 10 s outages are flown through on dead reckoning that stays within 1.6σ of its own prediction.
+  - **Lock-out:** when an accelerometer fault makes the filter confidently wrong (17σ), it recovers in 0.5 s with a reset instead of locking out.
 - **A ROS 2 ground station.** The firmware sends 50 Hz telemetry over its link, as a flight controller does over a radio. The ROS 2 package turns it into standard topics:
   - odometry carrying the filter's covariance
   - truth for comparison (from a simulation)
@@ -49,7 +54,7 @@ The controllers are one heap-free, single-precision C library. The same source r
 
   It also provides a Foxglove layout and MCAP recording. The Python decoder is pinned to the C encoder by a shared golden frame, which CI checks.
 - **Testing the emulator too.** A 60 s timing run caught rate-loop latency jumping to 147 µs. Experiments isolated it to how Renode's I2C model synchronises with the CPU, not the firmware. A finer quantum fixed it, and every emulator gap found so far is documented with its workaround.
-- **CI.** Release and ASan/UBSan builds with 197 host tests, an ARM cross-compile with 21 Renode tests, a hardware-in-the-loop run, and a scenario Monte Carlo whose results table is posted to the job summary.
+- **CI.** Release and ASan/UBSan builds with 208 host tests, an ARM cross-compile with 21 Renode tests, a hardware-in-the-loop run, and a scenario Monte Carlo whose results table is posted to the job summary.
 
 ## Architecture
 ```mermaid
@@ -137,6 +142,11 @@ Eight waypoints, a periodic plan limited to 1.6 m/s and 2.5 m/s² per axis (the 
 
 ![min snap](docs/plots/min_snap.png)
 
+### Failures
+Rotor-failure detection, and the EKF through a GPS outage and through a lock-out ([docs/failures.md](docs/failures.md)):
+
+![failures](docs/plots/failures.png)
+
 ### Ground station
 The flight controller's telemetry as ROS 2 topics, recorded to MCAP and rendered with the panels of the Foxglove layout ([docs/ground_station.md](docs/ground_station.md)):
 
@@ -184,7 +194,7 @@ Before the updates, the prediction alone. With no measurement updates, IMU dead 
 | Flight on the estimated state, in the simulator and on the firmware (EKF in the rate task), gated in CI | ✅ |
 | ROS 2 ground station: telemetry from the firmware (or the sim) to topics, Foxglove layout, MCAP recording | ✅ |
 | Minimum-snap trajectories through waypoints, uplinked to the firmware and flown on the estimate | ✅ |
-| Failure handling (GPS loss, gusts, motor failure) | planned |
+| Failures gated in CI: rotor-failure detection (sim and firmware), GPS outage and lock-out recovery, gust on the estimate | ✅ |
 
 ## Repository layout
 | Dir | Contents |
@@ -207,7 +217,7 @@ bash scripts/check_env.sh            # builds a hello-world in each toolchain
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-ctest --test-dir build -j            # 197 tests
+ctest --test-dir build -j            # 208 tests
 ```
 
 Run the simulator and controllers:
@@ -220,6 +230,7 @@ build/sim/qsim_ekf_drift --csv hover.csv                # EKF prediction-only Mo
 build/sim/qsim_ekf_run --runs 100                       # full EKF Monte Carlo: RMSE and NEES (--white-drifts: the ablation)
 build/sim/qsim_ekf_flight --seeds 30                    # flying on the estimate: control / navigation / total error
 build/sim/qsim_min_snap --csv trace.csv                 # minimum-snap figure-8: plan, limits, tracking
+build/sim/qsim_failures --seeds 10                      # rotor failures, GPS outage / lock-out, gust on the estimate
 ```
 
 Build the firmware, check it, and run it on the emulated board:
@@ -236,7 +247,7 @@ Fly the firmware from the simulator (hardware in the loop, in Renode):
 ```bash
 cmake --build build --target qsim_hil
 scripts/run_hil.sh --build build -- --scenario step_2m --check   # one flight
-scripts/hil_suite.sh --build build                                 # all five, with a results table
+scripts/hil_suite.sh --build build                                 # all six, with a results table
 ```
 
 Ground station (ROS 2; [docs/ground_station.md](docs/ground_station.md)):
@@ -252,6 +263,7 @@ The control design needs MATLAB with the Control System and Symbolic Math toolbo
 ## Documentation
 - [Conventions](docs/conventions.md): frames (ENU / FLU), quaternions, rotor order
 - [Control design](docs/control_design.md): model, loop shaping, C implementation, cascaded vs geometric comparison
+- [Failures](docs/failures.md): rotor-failure detection and isolation, GPS outages, lock-out recovery, gusts
 - [Minimum-snap trajectories](docs/trajectory.md): the QP, time scaling for limits, the uplink, the figure-8
 - [Ground station](docs/ground_station.md): telemetry messages, ROS 2 topics, Foxglove, recording
 - [Error-state EKF](docs/ekf.md): derivation, discretization, expected drift, measurement models, GPS latency, accuracy and consistency

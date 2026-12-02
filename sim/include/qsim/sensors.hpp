@@ -11,6 +11,8 @@
 #include <deque>
 #include <optional>
 #include <random>
+#include <utility>
+#include <vector>
 
 #include "qsim/rigid_body.hpp"
 
@@ -33,6 +35,9 @@ struct ImuParams {
   double accel_bias_random_walk = 6.0e-3;   // [m/s^3/sqrt(Hz)]
   double accel_bias_initial = 0.05;         // [m/s^2]
   double accel_range = 16.0 * 9.80665;      // +-16 g [m/s^2]
+  // Failure: the accelerometer bias jumps by this much at this simulation time [s].
+  double accel_bias_step_time = 1e30;
+  Vec3 accel_bias_step = Vec3::Zero();      // [m/s^2]
 };
 
 struct BaroParams {
@@ -50,6 +55,11 @@ struct GpsParams {
   Vec3 pos_drift_sigma = Vec3(0.8, 0.8, 1.5);   // Gauss-Markov [m]
   double pos_drift_tau = 60.0;                  // [s]
   Vec3 vel_noise = Vec3(0.05, 0.05, 0.10);      // [m/s]
+  // Failures (by simulation time [s]): no fixes during an outage; during a glitch every
+  // fix is offset (a receiver re-acquiring on a different solution).
+  std::vector<std::pair<double, double>> outages;
+  double glitch_start = 0.0, glitch_end = 0.0;
+  Vec3 glitch_offset = Vec3::Zero();
 };
 
 struct MagParams {
@@ -108,6 +118,7 @@ class Imu {
   Rng rng_;
   double dt_;
   Vec3 gyro_bias_, accel_bias_;
+  bool stepped_ = false;
 };
 
 class Baro {
@@ -157,6 +168,7 @@ class SensorSuite {
 
  private:
   static std::uint64_t period_ticks(double rate_hz, double sim_dt);
+  SensorParams params_;
   Imu imu_;
   Baro baro_;
   Mag mag_;

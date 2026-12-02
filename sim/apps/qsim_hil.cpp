@@ -19,6 +19,8 @@
 //   hover_noisy  4 s hover at the hold point with the full sensor noise model
 //   step_2m      a 2 m step in x (start 2 m short of the hold point), ideal sensors
 //   gust         hover through a 6 m/s, 1-cosine side gust, ideal sensors
+//   rotor_fail   the rear-right rotor dies in a noisy hover: the firmware's failure
+//                detector must name it (MOTOR flags) within 50 ms, and nothing before
 //   figure8_est  a minimum-snap figure-8 (planned here, uploaded to the firmware as TRAJ
 //                frames during pre-flight) flown on the estimate, one lap
 //   hover_est    flying on the estimate: the firmware's own EKF (and the twin's) on the
@@ -62,6 +64,9 @@ struct Scenario {
   bool estimate = false;       // fly on the EKF: GPS and magnetometer in the frames
   double preflight_s = 0.0;    // vehicle held, filters converging, before the flight
   bool figure8 = false;        // fly the uploaded minimum-snap figure-8 (else hold)
+  int fail_rotor = -1;         // this rotor dies at fail_at [s] (-1: none)
+  double fail_at = 0.0;
+  double max_detect_latency = 0.05;  // [s]
   // Limits (kInf: not gated).
   double max_err = kInf;       // distance from the hold point, after settle_from [m]
   double settle_from = 0.0;    // [s]
@@ -104,6 +109,11 @@ Scenario preset(const std::string& name) {
     s.final_err = 0.30;
     s.max_twin_diff = 0.10;
     s.max_tilt_deg = 5.0;
+  } else if (name == "rotor_fail") {
+    s.steps = 2300;
+    s.noisy = true;
+    s.fail_rotor = 2;
+    s.fail_at = 2.0;  // the vehicle tumbles after: only the detection is gated
   } else if (name == "figure8_est") {
     s.steps = 0;  // one lap, set once planned
     s.noisy = true;
@@ -115,7 +125,7 @@ Scenario preset(const std::string& name) {
     s.max_twin_diff = 0.10;
     s.max_tilt_deg = 25.0;
   } else if (name != "custom") {
-    std::fprintf(stderr, "unknown scenario '%s' (hover_noisy, step_2m, gust, hover_est, figure8_est)\n",
+    std::fprintf(stderr, "unknown scenario '%s' (hover_noisy, step_2m, gust, hover_est, figure8_est, rotor_fail)\n",
                  name.c_str());
     std::exit(2);
   }
@@ -247,6 +257,9 @@ int main(int argc, char** argv) {
   bool have_baro = false;
   double err_max = 0.0, err_sq = 0.0, twin_diff_max = 0.0, tilt_max = 0.0, twin_err_max = 0.0;
   long n_scored = 0;
+  long detect_step = -1;  // the first MOTOR frame flagging a rotor failure
+  int detect_rotor = -1;
+  double twin_detect_t = -1.0;
 
   // Fill a frame's sensor fields from one tick of the sensor models.
   auto fill = [&](bridge_sensor_t& s, const SensorOutput& meas, const State& body) {
@@ -321,6 +334,7 @@ int main(int argc, char** argv) {
     const double t = static_cast<double>(k) * dt;
     Environment env;
     env.wind_world = gust.at(t);
+    if (sc.fail_rotor >= 0 && t >= sc.fail_at) env.rotor_effectiveness(sc.fail_rotor) = 0.0;
     const Truth truth{t, state.body, quad.specific_force(state, env)};
     const SensorOutput meas = sensors.update(static_cast<uint64_t>(k), truth);
     bridge_sensor_t s{};
@@ -329,6 +343,10 @@ int main(int argc, char** argv) {
     fill(s, meas, state.body);
 
     const std::optional<bridge_motor_t> m = link.step(s);
+    if (m && (m->flags & BRIDGE_MOTOR_ROTOR_FAILED) && detect_step < 0) {
+      detect_step = k;
+      detect_rotor = static_cast<int>(BRIDGE_MOTOR_FAILED_ROTOR(m->flags));
+    }
     forward(n_pre + k, state.body);
     if (m) {
       for (int i = 0; i < 4; ++i) rotor_pending(i) = m->rotor_cmd[i];
@@ -336,6 +354,7 @@ int main(int argc, char** argv) {
     state = quad.step(state, rotor_active, dt, env);
     rotor_active = rotor_pending;
     twin.step(env);
+    if (twin.fdi().failed >= 0 && twin_detect_t < 0) twin_detect_t = twin.time();
 
     const double tt = t + dt;
     const Vec3 ref = ref_at(tt).p;
@@ -404,19 +423,41 @@ int main(int argc, char** argv) {
     }
   };
   if (!lossless) failures += " link lost or damaged frames;";
-  gate("max_err", err_max, sc.max_err);
-  gate("final_err", final_err, sc.final_err);
-  gate("twin_diff", twin_diff_max, sc.max_twin_diff);
-  gate("tilt_deg", tilt_max, sc.max_tilt_deg);
+  if (sc.fail_rotor >= 0) {
+    // The vehicle tumbles after the failure: only the detection is gated.
+    const double latency = detect_step < 0 ? 1e9 : static_cast<double>(detect_step) * dt + dt - sc.fail_at;
+    std::printf("hil: rotor %d failed at %.3f s: firmware declared rotor %d after %.0f ms (in-process twin: %.0f ms)\n",
+                sc.fail_rotor, sc.fail_at, detect_rotor, 1e3 * latency,
+                twin_detect_t < 0 ? -1.0 : 1e3 * (twin_detect_t - sc.fail_at));
+    if (detect_step >= 0 && static_cast<double>(detect_step) * dt < sc.fail_at) failures += " declared before the failure;";
+    else if (detect_rotor != sc.fail_rotor) failures += " wrong or no rotor declared;";
+    else gate("detect_latency", latency, sc.max_detect_latency);
+  } else if (detect_step >= 0) {
+    failures += " false rotor-failure alarm;";
+  }
+  if (sc.fail_rotor < 0) gate("max_err", err_max, sc.max_err);
+  if (sc.fail_rotor < 0) {
+    gate("final_err", final_err, sc.final_err);
+    gate("twin_diff", twin_diff_max, sc.max_twin_diff);
+    gate("tilt_deg", tilt_max, sc.max_tilt_deg);
+  }
   const bool pass = failures.empty();
   std::printf("hil: %s%s\n", pass ? "PASS" : "FAIL:", failures.c_str());
 
   if (!summary_path.empty()) {
     if (FILE* f = std::fopen(summary_path.c_str(), "a")) {
-      std::fprintf(f, "| %s | %s | %llu/%llu | %llu | %.1f | %.1f | %.1f | %.1f | %.1f | %.2fx |\n", sc.name.c_str(),
-                   pass ? "✅" : "❌", static_cast<unsigned long long>(st.replies),
-                   static_cast<unsigned long long>(st.frames_sent), static_cast<unsigned long long>(st.late),
-                   100 * err_max, 100 * twin_err_max, 100 * final_err, 100 * twin_diff_max, tilt_max, sim_s / wall);
+      if (sc.fail_rotor >= 0) {  // a detection, not a flight: its latency in the error columns
+        std::fprintf(f, "| %s | %s | %llu/%llu | %llu | rotor %d declared in %.0f ms | %.0f ms | – | – | – | %.2fx |\n",
+                     sc.name.c_str(), pass ? "✅" : "❌", static_cast<unsigned long long>(st.replies),
+                     static_cast<unsigned long long>(st.frames_sent), static_cast<unsigned long long>(st.late),
+                     detect_rotor, detect_step < 0 ? -1.0 : 1e3 * (static_cast<double>(detect_step + 1) * dt - sc.fail_at),
+                     twin_detect_t < 0 ? -1.0 : 1e3 * (twin_detect_t - sc.fail_at), sim_s / wall);
+      } else {
+        std::fprintf(f, "| %s | %s | %llu/%llu | %llu | %.1f | %.1f | %.1f | %.1f | %.1f | %.2fx |\n", sc.name.c_str(),
+                     pass ? "✅" : "❌", static_cast<unsigned long long>(st.replies),
+                     static_cast<unsigned long long>(st.frames_sent), static_cast<unsigned long long>(st.late),
+                     100 * err_max, 100 * twin_err_max, 100 * final_err, 100 * twin_diff_max, tilt_max, sim_s / wall);
+      }
       std::fclose(f);
     }
   }

@@ -151,13 +151,13 @@ bool bridge_latest(bridge_sensor_t *out, uint32_t *arrival_cycles) {
   return true;
 }
 
-void bridge_send_motor(uint32_t sensor_seq, const float rotor_cmd[4]) {
+void bridge_send_motor(uint32_t sensor_seq, const float rotor_cmd[4], uint8_t flags) {
   bridge_motor_t m;
   m.seq = s_motor_seq;
   s_motor_seq = s_motor_seq + 1u;
   m.sensor_seq = sensor_seq;
   memcpy(m.rotor_cmd, rotor_cmd, sizeof m.rotor_cmd);
-  m.flags = 0;
+  m.flags = flags;
   uint8_t frame[BRIDGE_MAX_FRAME];
   const size_t n = bridge_encode_motor(&m, frame, sizeof frame);
   if (serial_write(&s_link, frame, n) == n) s_frames_tx = s_frames_tx + 1u;

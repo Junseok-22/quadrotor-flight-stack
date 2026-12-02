@@ -79,6 +79,7 @@ struct ScenarioResult {
   double recover_time = 0.0;
   double saturated_frac = 0.0;  // ticks with the mixer saturated
   double max_wind = 0.0;        // peak air speed at the vehicle [m/s]
+  double fdi_peak_shortfall = 0.0;  // largest per-rotor thrust shortfall the detector saw [N]
 };
 
 const char* controller_name(Controller c);

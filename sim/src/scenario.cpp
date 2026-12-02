@@ -74,6 +74,7 @@ ScenarioResult run_scenario(const Scenario& s, CsvLogger* log, int log_every) {
     env.wind_world = wind.step(loop.time(), body.p, body.v);
     r.max_wind = std::max(r.max_wind, env.wind_world.norm());
     loop.step(env);
+    for (const float sf : loop.fdi().shortfall) r.fdi_peak_shortfall = std::max(r.fdi_peak_shortfall, double(sf));
 
     const double t = loop.time();
     const State& x = loop.state().body;
@@ -152,6 +153,11 @@ ScenarioResult run_scenario(const Scenario& s, CsvLogger* log, int log_every) {
     }
     at_most("max_overshoot", r.max_overshoot, L.max_overshoot);
     at_most("max_cross_track", r.max_cross_track, L.max_cross_track);
+  }
+  // No rotor fails in these scenarios: the failure detector must stay quiet through all of
+  // them (turbulence, gusts, aggressive missions, payload, a thrown launch).
+  if (loop.fdi().failed >= 0) {
+    r.failures.push_back("false rotor-failure alarm (rotor " + std::to_string(loop.fdi().failed) + ")");
   }
   r.passed = r.failures.empty();
   return r;

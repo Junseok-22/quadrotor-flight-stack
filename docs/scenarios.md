@@ -6,7 +6,7 @@ One table, `standard_scenarios()` in [scenario.cpp](../sim/src/scenario.cpp), dr
 - **Unit tests.** [test_scenarios.cpp](../sim/test/test_scenarios.cpp) runs every scenario for both controllers at seed 1. This runs in both CI jobs, including the sanitizer build.
 - **Monte Carlo.** The release CI job runs `qsim_scenarios --seeds 50` against the same limits and fails if any of the 900 flights fails. The table it prints goes to the job summary.
 
-Limits sit about 25% above the worst case over the 50 seeds. That way a controller regression fails CI, but seed-to-seed noise doesn't. Every flight uses the full sensor noise model (except `steady_wind_14ms`) with a fresh noise and turbulence seed. Position, velocity and attitude still come from ground truth until the EKF exists; body rates come from the gyro model.
+Limits sit about 25% above the worst case over the 50 seeds. That way a controller regression fails CI, but seed-to-seed noise doesn't. Every flight uses the full sensor noise model (except `steady_wind_14ms`) with a fresh noise and turbulence seed. Position, velocity and attitude come from ground truth here, to isolate the controllers; body rates come from the gyro model. Flight on the EKF's estimate is studied separately ([ekf.md](ekf.md#flying-on-the-estimate), [failures.md](failures.md)). The rotor-failure detector runs in every flight and must stay quiet: a false alarm fails the flight, and the report shows the detector's peak reading per scenario ([failures.md](failures.md#rotor-failure-detection)).
 
 ```bash
 build/sim/qsim_scenarios                     # seed 1, markdown table, exit 1 on failure
@@ -41,7 +41,7 @@ python3 scripts/plot_scenarios.py logs/ scenarios.png
 | `payload_plus40` | figure-8 (8 s lap) with an unmodelled +40% mass and inertia |
 | `throw_recovery` | released at 120° tilt, tumbling at 8 rad/s, moving 3 m/s; must right itself and hold position |
 
-The waypoint missions are setpoint steps, with no trajectory generation (minimum-snap comes later). A waypoint counts as reached within 0.3 m and below 0.5 m/s. That makes them a test of how each controller handles saturation: velocity limits, the tilt limit, the mixer, and integrator anti-windup.
+The waypoint missions are setpoint steps, with no trajectory generation (minimum-snap trajectories are in [trajectory.md](trajectory.md)). A waypoint counts as reached within 0.3 m and below 0.5 m/s. That makes them a test of how each controller handles saturation: velocity limits, the tilt limit, the mixer, and integrator anti-windup.
 
 ## Results (50 seeds)
 
