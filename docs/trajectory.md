@@ -41,7 +41,7 @@ On the estimate, the closed-loop NEES is 16.1 (band 13.1–17.0 for 30 seeds), a
 
 ## The uplink
 A `TRAJ` message ([bridge_proto.h](../firmware/lib/bridge/bridge_proto.h)) carries one segment: index, count, flags (periodic), duration, and 3 × 8 coefficients. Positions are relative to the trajectory's start point, and the vehicle adds its home.
-- **Sending:** in the loop, `qsim_hil` sends the plan during pre-flight, one segment every 20 steps. Each TRAJ frame follows that step's SENSOR frame, so the link's 200 bytes per millisecond aren't exceeded for long.
+- **Sending:** in the loop, `qsim_hil` sends the plan before the first step, one segment per millisecond of virtual time, while the firmware's side of the link is silent. It used to send them during pre-flight, each right behind a SENSOR frame. Then a segment was still arriving when the firmware sent its MOTOR reply, and in Renode a transmit that starts during reception costs a received byte ([hil.md](hil.md)). One CI run lost two segments to CRC errors, the firmware rightly discarded the incomplete plan, and it hovered at home while its twin flew the figure-8.
 - **Receiving:** the firmware's bridge task assembles the segments in the buffer the position loop isn't reading, then publishes it with one index store. A 1.6 kB copy through a queue would sit in a kernel critical section and hold off the bridge's own receive interrupt. Malformed or out-of-order segments drop the upload, and are counted.
 - **Flying:** at arming, the position loop starts flying `home + p(t)`, with the plan's velocity and acceleration as feed-forward. Time counts from arming, in the simulation's time.
 

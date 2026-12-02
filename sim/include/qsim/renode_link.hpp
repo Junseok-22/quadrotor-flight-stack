@@ -63,14 +63,16 @@ class RenodeLink {
   std::optional<bridge_motor_t> step(const bridge_sensor_t& sensor);
   double virtual_time_s() const;
   const Stats& stats() const { return stats_; }
-  // A TRAJ frame to the firmware, sent right after the next step's SENSOR frame.
-  void send_with_next_step(const bridge_traj_t& t);
+  // A TRAJ frame to the firmware, on its own, then 1 ms of virtual time: for uploads before
+  // the first step, while the firmware isn't transmitting. (In Renode, a transmit starting
+  // while a frame is being received costs a received byte, so an uplink frame sent behind
+  // a SENSOR frame can be damaged by the MOTOR reply.)
+  void upload(const bridge_traj_t& t);
   // TELEM frames the firmware sent since the last call, oldest first.
   std::vector<bridge_telem_t> take_telemetry() { return std::exchange(telem_, {}); }
 
  private:
   std::vector<bridge_telem_t> telem_;
-  std::vector<uint8_t> extra_;
   void run_for(double seconds);
   void feed_sensors(const bridge_sensor_t& s, const std::vector<uint8_t>& uart_bytes);
   std::string monitor_command(const std::string& line);

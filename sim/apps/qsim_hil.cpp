@@ -22,7 +22,7 @@
 //   rotor_fail   the rear-right rotor dies in a noisy hover: the firmware's failure
 //                detector must name it (MOTOR flags) within 50 ms, and nothing before
 //   figure8_est  a minimum-snap figure-8 (planned here, uploaded to the firmware as TRAJ
-//                frames during pre-flight) flown on the estimate, one lap
+//                frames before the first step) flown on the estimate, one lap
 //   hover_est    flying on the estimate: the firmware's own EKF (and the twin's) on the
 //                full sensor models, GPS and magnetometer in the frames, after a 2 s
 //                pre-flight phase in which the filters converge with the vehicle held
@@ -251,6 +251,18 @@ int main(int argc, char** argv) {
     telemetry->send(tr);
   };
 
+  // Upload the trajectory before the first step, one segment per millisecond, while the
+  // firmware's side of the link is silent (it transmits only in reply to SENSOR frames).
+  for (int i = 0; i < traj.n; ++i) {
+    bridge_traj_t m{};
+    m.index = static_cast<uint8_t>(i);
+    m.count = static_cast<uint8_t>(traj.n);
+    m.flags = traj.periodic ? BRIDGE_TRAJ_PERIODIC : 0;
+    m.duration = traj.seg[i].duration;
+    std::memcpy(m.c, traj.seg[i].c, sizeof m.c);
+    link.upload(m);
+  }
+
   const double t0_virtual = link.virtual_time_s();
   const auto wall0 = std::chrono::steady_clock::now();
   float pressure = 0.0f;
@@ -313,18 +325,6 @@ int main(int argc, char** argv) {
       s.time_us = static_cast<uint64_t>(k) * 1000u;
       fill(s, meas, pre);
       s.flags |= BRIDGE_SENSOR_PREFLIGHT;
-      // Upload the trajectory during pre-flight, a segment every 20 steps: each TRAJ frame
-      // follows that step's SENSOR frame within the link's 200 bytes per millisecond.
-      if (traj.n > 0 && k >= 20 && k % 20 == 0 && (k / 20 - 1) < traj.n) {
-        const int i = static_cast<int>(k / 20 - 1);
-        bridge_traj_t m{};
-        m.index = static_cast<uint8_t>(i);
-        m.count = traj.n;
-        m.flags = traj.periodic ? BRIDGE_TRAJ_PERIODIC : 0;
-        m.duration = traj.seg[i].duration;
-        std::memcpy(m.c, traj.seg[i].c, sizeof m.c);
-        link.send_with_next_step(m);
-      }
       (void)link.step(s);
       forward(k, pre);
     }

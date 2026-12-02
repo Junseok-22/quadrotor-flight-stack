@@ -202,10 +202,27 @@ void RenodeLink::receive(uint32_t want_seq, int wait_ms, std::optional<bridge_mo
   }
 }
 
-void RenodeLink::send_with_next_step(const bridge_traj_t& t) {
+void RenodeLink::upload(const bridge_traj_t& t) {
   uint8_t f[BRIDGE_MAX_FRAME];
   const size_t n = bridge_encode_traj(&t, f, sizeof f);
-  extra_.insert(extra_.end(), f, f + n);
+  if (mon_ >= 0) {
+    static const char* hex = "0123456789abcdef";
+    std::string cmd = "python \"rx('";
+    for (size_t i = 0; i < n; ++i) {
+      cmd += hex[f[i] >> 4];
+      cmd += hex[f[i] & 15];
+    }
+    cmd += "')\"";
+    const std::string out = monitor_command(cmd);
+    if (out.find("rror") != std::string::npos) throw std::runtime_error("Renode monitor: rx() failed: " + out);
+  } else {
+    for (size_t sent = 0; sent < n;) {
+      const ssize_t w = ::send(sock_, f + sent, n - sent, MSG_NOSIGNAL);
+      if (w <= 0) throw std::runtime_error("bridge UART socket: send failed");
+      sent += static_cast<size_t>(w);
+    }
+  }
+  run_for(cfg_.step_s);
 }
 
 std::optional<bridge_motor_t> RenodeLink::step(const bridge_sensor_t& in) {
@@ -214,8 +231,6 @@ std::optional<bridge_motor_t> RenodeLink::step(const bridge_sensor_t& in) {
   uint8_t frame[BRIDGE_MAX_FRAME];
   const size_t n = bridge_encode_sensor(&sensor, frame, sizeof frame);
   std::vector<uint8_t> out(frame, frame + n);
-  out.insert(out.end(), extra_.begin(), extra_.end());  // after the SENSOR frame: it isn't delayed
-  extra_.clear();
   if (mon_ >= 0) {
     // Sensors and frame bytes in place before the step runs, in one monitor command.
     feed_sensors(sensor, out);
